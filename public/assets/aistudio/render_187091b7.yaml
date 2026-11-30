@@ -1,0 +1,50 @@
+# Render Blueprint: one web service (app + live quiz server) and one PostgreSQL database.
+# Render Dashboard → New → Blueprint → pick this repo.
+#
+# Approximate cost: Starter web service ~$7/month + basic-256mb Postgres ~$6–7/month.
+# (Free web services sleep when idle and free databases expire, so they are not suitable.)
+
+databases:
+  - name: welearn-db
+    plan: basic-256mb
+    region: singapore
+    databaseName: welearn
+    user: welearn
+    postgresMajorVersion: "16"
+
+services:
+  - type: web
+    name: welearn
+    runtime: node
+    plan: starter
+    region: singapore
+    # Live quizzes keep game state in memory, so run exactly one instance.
+    numInstances: 1
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: welearn-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ALLOWED_EMAIL_DOMAINS
+        value: aspiradiagnostics.com
+      - key: ADMIN_EMAILS
+        sync: false # e.g. hitesh.bhanushali@aspiradiagnostics.com
+      - key: SMTP_HOST
+        sync: false # e.g. smtp.office365.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false # e.g. WeLearn by Aspira <welearn@aspiradiagnostics.com>

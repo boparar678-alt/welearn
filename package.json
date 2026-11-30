@@ -1,19 +1,37 @@
 {
-  "name": "quizlive",
-  "version": "1.0.0",
-  "description": "Live multiplayer quiz platform: bulk upload, join links, auto-run, realtime leaderboard",
+  "name": "welearn-by-aspira",
+  "version": "2.0.0",
+  "description": "WeLearn by Aspira — video courses, post-video quizzes, live quizzes, and quarterly leaderboards",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "build": "echo \"No build step needed\""
+    "build": "npx tsc --noEmit && npx vite build",
+    "lint": "npx eslint firestore.rules && npx tsc --noEmit"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "compression": "^1.8.2",
+    "eslint": "^10.16.0",
     "express": "^4.19.2",
+    "firebase": "^13.4.0",
+    "firebase-admin": "^14.5.1",
+    "lucide-react": "^1.84.0",
     "qrcode": "^1.5.4",
-    "socket.io": "^4.7.5"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "socket.io": "^4.7.5",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "xlsx": "^0.18.5"
   }
 }

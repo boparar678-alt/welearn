@@ -1,22 +1,51 @@
 'use strict';
 /**
- * QuizLive server
- * - REST API to create / edit / export quizzes
- * - Socket.IO for realtime play, host dashboard and leaderboard
- * - Quizzes run automatically once started (question -> reveal -> next ...)
- * - Data persisted to data/quizzes.json (survives restarts)
+ * WeLearn by Aspira — Express + Socket.IO Live Quiz Server
+ * - Serves built Vite React SPA (dist/) and static assets (public/)
+ * - Socket.IO real-time live quiz engine (lobby -> countdown -> question -> reveal -> ended)
+ * - Verifies Firebase ID tokens (projectId only, no IAM required) to bind live scores to user profiles
+ * - Persists active live quiz state to data/quizzes.json across restarts
  */
 const express = require('express');
 const http = require('http');
+const compression = require('compression');
 const { Server } = require('socket.io');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
+const { initializeApp, getApps } = require('firebase-admin/app');
+const { getAuth } = require('firebase-admin/auth');
+const firebaseConfig = require('./firebase-applet-config.json');
+
+if (!getApps().length && firebaseConfig && firebaseConfig.projectId) {
+  initializeApp({ projectId: firebaseConfig.projectId });
+}
+const adminAuth = getApps().length ? getAuth() : null;
+
+async function verifyTokenSafe(idToken) {
+  if (!adminAuth || typeof idToken !== 'string' || !idToken.trim()) return null;
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken.trim());
+    if (
+      !decoded ||
+      !decoded.email_verified ||
+      typeof decoded.email !== 'string' ||
+      !/^[^@]+@aspiradiagnostics\.com$/i.test(decoded.email.trim())
+    ) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'quizzes.json');
+const DIST_DIR = path.join(__dirname, 'dist');
+const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const app = express();
 const server = http.createServer(app);
@@ -27,8 +56,12 @@ const io = new Server(server, {
   perMessageDeflate: { threshold: 2048 },
 });
 
+app.use(compression());
 app.use(express.json({ limit: '20mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
+if (fs.existsSync(DIST_DIR)) {
+  app.use(express.static(DIST_DIR, { maxAge: '1h', index: false }));
+}
+app.use(express.static(PUBLIC_DIR, { maxAge: '1h', index: false }));
 
 /* ------------------------------------------------------------------ */
 /* Persistence                                                        */
@@ -64,7 +97,12 @@ function save() {
   }, 1000);
 }
 function saveNow() {
-  try { fs.writeFileSync(DATA_FILE, JSON.stringify(quizzes)); } catch (e) { console.error(e); }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(DATA_FILE, JSON.stringify(quizzes));
+  } catch (e) {
+    console.error(e);
+  }
 }
 process.on('SIGINT', () => { saveNow(); process.exit(0); });
 process.on('SIGTERM', () => { saveNow(); process.exit(0); });
@@ -91,7 +129,7 @@ function newCode() {
 
 function cleanQuestions(arr) {
   if (!Array.isArray(arr) || arr.length === 0) throw new Error('Add at least one question.');
-  if (arr.length > 2000) throw new Error('Maximum 2000 questions per quiz.');
+  if (arr.length > 200) throw new Error('Maximum 200 questions per live quiz.');
   return arr.map((x, i) => {
     const n = i + 1;
     const q = String((x && x.q) || '').trim();
@@ -115,6 +153,7 @@ function cleanSettings(b, prev = {}) {
     speedBonus: b.speedBonus === undefined ? (prev.speedBonus ?? true) : !!b.speedBonus,
     allowLateJoin: false,
     shuffleQuestions: b.shuffleQuestions === undefined ? (prev.shuffleQuestions ?? false) : !!b.shuffleQuestions,
+    countsTowardLeaderboard: b.countsTowardLeaderboard === undefined ? (prev.countsTowardLeaderboard ?? true) : !!b.countsTowardLeaderboard,
   };
 }
 
@@ -140,7 +179,12 @@ const cleanAvatar = (a) => (typeof a === 'string' && AVATARS.includes(a.trim()) 
 
 function topList(quiz, n) {
   return ranked(quiz).list.slice(0, n).map((x, i) => ({
-    rank: i + 1, name: x.p.name, avatar: x.p.avatar || AVATARS[0], score: x.p.score, correct: x.p.correct,
+    rank: i + 1,
+    uid: x.p.uid || '',
+    name: x.p.name,
+    avatar: x.p.avatar || AVATARS[0],
+    score: x.p.score,
+    correct: x.p.correct,
   }));
 }
 
@@ -167,12 +211,20 @@ function attemptsFor(quiz, qi) {
   return { qIndex: qi, attempts: list, notAttempted };
 }
 
-/* What every player sees (never leaks the answer during the question phase) */
 function publicState(quiz) {
   const s = {
-    status: quiz.status, title: quiz.title, code: quiz.code,
-    total: quiz.questions.length, qIndex: quiz.current, phase: quiz.phase,
-    endsAt: quiz.phaseEndsAt, now: Date.now(), players: playerCount(quiz),
+    status: quiz.status,
+    title: quiz.title,
+    code: quiz.code,
+    liveQuizId: quiz.liveQuizId || '',
+    countsTowardLeaderboard: quiz.settings.countsTowardLeaderboard !== false,
+    runId: quiz.runId || '',
+    total: quiz.questions.length,
+    qIndex: quiz.current,
+    phase: quiz.phase,
+    endsAt: quiz.phaseEndsAt,
+    now: Date.now(),
+    players: playerCount(quiz),
   };
   if (quiz.status === 'running' && quiz.current >= 0) {
     const q = quiz.questions[quiz.current];
@@ -196,7 +248,12 @@ function personal(quiz, pid) {
   const revealOk = quiz.phase === 'reveal' || quiz.status === 'ended';
   const a = quiz.current >= 0 ? p.answers[quiz.current] : null;
   return {
-    name: p.name, avatar: p.avatar || AVATARS[0], score: p.score, correct: p.correct,
+    uid: p.uid || '',
+    name: p.name,
+    avatar: p.avatar || AVATARS[0],
+    score: p.score,
+    correct: p.correct,
+    answered: Object.keys(p.answers).length,
     qIndex: quiz.current,
     rank: revealOk ? ranked(quiz).rankOf.get(pid) : null,
     players: playerCount(quiz),
@@ -212,14 +269,23 @@ function hostState(quiz) {
   });
   const s = {
     ...publicState(quiz),
-    id: quiz.id, settings: quiz.settings,
-    startedAt: quiz.startedAt, endedAt: quiz.endedAt,
+    id: quiz.id,
+    settings: quiz.settings,
+    startedAt: quiz.startedAt,
+    endedAt: quiz.endedAt,
     questions: quiz.questions,
     online: Object.values(quiz.players).filter((p) => p.online > 0).length,
     perQuestion,
     leaderboard: r.list.map((x, i) => ({
-      pid: x.pid, rank: i + 1, name: x.p.name, avatar: x.p.avatar || AVATARS[0], score: x.p.score, correct: x.p.correct,
-      answered: Object.keys(x.p.answers).length, online: x.p.online > 0,
+      pid: x.pid,
+      uid: x.p.uid || '',
+      rank: i + 1,
+      name: x.p.name,
+      avatar: x.p.avatar || AVATARS[0],
+      score: x.p.score,
+      correct: x.p.correct,
+      answered: Object.keys(x.p.answers).length,
+      online: x.p.online > 0,
     })),
   };
   if (quiz.status === 'running' && quiz.current >= 0) {
@@ -232,7 +298,6 @@ function hostState(quiz) {
   return s;
 }
 
-/* ---------- throttled broadcasters (scale to many players) ---------- */
 function hostDirty(quiz, delay = 400) {
   const r = R(quiz);
   if (r.hostTimer) return;
@@ -267,7 +332,7 @@ function broadcastState(quiz, withPersonal) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Game engine – runs on its own once started                         */
+/* Game engine                                                        */
 /* ------------------------------------------------------------------ */
 function schedule(quiz, ms, fn) {
   const r = R(quiz);
@@ -307,7 +372,6 @@ function startQuiz(quiz) {
   }
   quiz.status = 'running';
   quiz.startedAt = Date.now();
-  // 3-second "get ready" countdown before Q1
   quiz.current = -1;
   quiz.phase = 'countdown';
   quiz.phaseEndsAt = Date.now() + 3000;
@@ -350,6 +414,7 @@ function endQuiz(quiz) {
   quiz.status = 'ended';
   quiz.phase = null;
   quiz.endedAt = Date.now();
+  quiz.runId = quiz.runId || `${quiz.id}_${quiz.endedAt}`;
   broadcastState(quiz, true);
   saveNow();
 }
@@ -365,16 +430,15 @@ function resetQuiz(quiz) {
   quiz.phaseEndsAt = 0;
   quiz.startedAt = null;
   quiz.endedAt = null;
+  quiz.runId = '';
   quiz.players = {};
   invalidateRank(quiz);
   io.to('play:' + quiz.id).emit('reset');
-  // disconnect players from the old session
   io.in('play:' + quiz.id).socketsLeave('play:' + quiz.id);
   broadcastState(quiz);
   save();
 }
 
-/* resume quizzes that were running when the server restarted */
 function resumeAll() {
   for (const quiz of Object.values(quizzes)) {
     if (quiz.status !== 'running') continue;
@@ -393,18 +457,31 @@ function hostQuiz(req, res) {
   return quiz;
 }
 
-app.post('/api/quizzes', (req, res) => {
+app.post('/api/quizzes', async (req, res) => {
   try {
     const b = req.body || {};
+    const decoded = await verifyTokenSafe(b.idToken);
     const questions = cleanQuestions(b.questions);
     const id = rid(8);
     const quiz = {
-      id, code: newCode(), hostKey: rid(16),
+      id,
+      code: newCode(),
+      hostKey: rid(16),
+      liveQuizId: typeof b.liveQuizId === 'string' ? b.liveQuizId.trim().slice(0, 128) : '',
+      hostUid: decoded ? decoded.uid : '',
       title: String(b.title || 'Untitled Quiz').trim().slice(0, 150) || 'Untitled Quiz',
       settings: cleanSettings(b),
       questions,
-      status: 'lobby', current: -1, phase: null, phaseStartedAt: 0, phaseEndsAt: 0,
-      players: {}, createdAt: Date.now(), startedAt: null, endedAt: null,
+      status: 'lobby',
+      current: -1,
+      phase: null,
+      phaseStartedAt: 0,
+      phaseEndsAt: 0,
+      runId: '',
+      players: {},
+      createdAt: Date.now(),
+      startedAt: null,
+      endedAt: null,
     };
     quizzes[id] = quiz;
     byCode[quiz.code] = id;
@@ -441,15 +518,23 @@ app.delete('/api/quizzes/:id', (req, res) => {
 });
 
 app.get('/api/join/:code', (req, res) => {
-  const quiz = quizzes[byCode[String(req.params.code).toUpperCase()]];
-  if (!quiz) return res.status(404).json({ error: 'No quiz with that code.' });
-  res.json({ title: quiz.title, status: quiz.status, players: playerCount(quiz), total: quiz.questions.length, allowLateJoin: false });
+  const quiz = quizzes[byCode[String(req.params.code).toUpperCase().trim()]];
+  if (!quiz) return res.status(404).json({ error: 'No live quiz is currently open with that code.' });
+  res.json({
+    title: quiz.title,
+    status: quiz.status,
+    players: playerCount(quiz),
+    total: quiz.questions.length,
+    countsTowardLeaderboard: quiz.settings.countsTowardLeaderboard !== false,
+    allowLateJoin: false,
+  });
 });
 
 function csvCell(v) {
   const s = String(v ?? '');
   return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
+
 app.get('/api/quizzes/:id/results.csv', (req, res) => {
   const quiz = hostQuiz(req, res); if (!quiz) return;
   const L = 'ABCDEF';
@@ -468,7 +553,7 @@ app.get('/api/quizzes/:id/results.csv', (req, res) => {
   const fname = quiz.title.replace(/[^a-z0-9]+/gi, '_').slice(0, 50) || 'quiz';
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${fname}_results.csv"`);
-  res.send('﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n'));
+  res.send('\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n'));
 });
 
 app.get('/api/qr.svg', async (req, res) => {
@@ -480,11 +565,21 @@ app.get('/api/qr.svg', async (req, res) => {
   } catch (e) { res.status(400).end(); }
 });
 
-app.get('/health', (req, res) => res.json({ ok: true, quizzes: Object.keys(quizzes).length }));
+app.get(['/health', '/healthz'], (req, res) => {
+  res.json({ ok: true, quizzes: Object.keys(quizzes).length });
+});
 
-/* pretty URLs */
-app.get('/host/:id', (req, res) => res.sendFile(path.join(__dirname, 'public', 'host.html')));
-app.get(['/join', '/join/:code', '/play/:code'], (req, res) => res.sendFile(path.join(__dirname, 'public', 'play.html')));
+// SPA fallback for React Router
+app.use((req, res, next) => {
+  if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path.startsWith('/socket.io/')) {
+    return next();
+  }
+  const indexHtml = path.join(DIST_DIR, 'index.html');
+  if (fs.existsSync(indexHtml)) {
+    return res.sendFile(indexHtml);
+  }
+  return res.status(503).send('Frontend build not found. Run npm run build.');
+});
 
 /* ------------------------------------------------------------------ */
 /* Sockets                                                            */
@@ -492,7 +587,6 @@ app.get(['/join', '/join/:code', '/play/:code'], (req, res) => res.sendFile(path
 io.on('connection', (socket) => {
   const ackFn = (ack) => (typeof ack === 'function' ? ack : () => {});
 
-  /* ---------------- host ---------------- */
   const asHost = (ack) => {
     const quiz = quizzes[socket.data.quizId];
     if (!quiz || socket.data.role !== 'host') { ackFn(ack)({ error: 'Not authorised' }); return null; }
@@ -556,11 +650,22 @@ io.on('connection', (socket) => {
     ackFn(ack)({ ok: true, ...attemptsFor(quiz, qi), question: quiz.questions[qi] });
   });
 
-  /* ---------------- player ---------------- */
-  socket.on('player:join', ({ code, name, avatar, pid } = {}, ack) => {
+  socket.on('player:join', async ({ code, name, avatar, pid, idToken } = {}, ack) => {
     const quiz = quizzes[byCode[String(code || '').toUpperCase().trim()]];
     if (!quiz) return ackFn(ack)({ error: 'Quiz not found. Check the link or code.' });
+
+    const decoded = await verifyTokenSafe(idToken);
     let p = pid && quiz.players[pid];
+
+    // Allow authenticated user to reconnect to their own slot by uid if localStorage pid was cleared
+    if (!p && decoded) {
+      const foundEntry = Object.entries(quiz.players).find(([, x]) => x.uid && x.uid === decoded.uid);
+      if (foundEntry) {
+        pid = foundEntry[0];
+        p = foundEntry[1];
+      }
+    }
+
     if (!p) {
       if (quiz.status === 'ended') return ackFn(ack)({ error: 'This quiz has already ended.' });
       if (quiz.status !== 'lobby') return ackFn(ack)({ error: 'This quiz has already started. Joining mid-way is not allowed.' });
@@ -571,13 +676,27 @@ io.on('connection', (socket) => {
       while (taken.has(final.toLowerCase())) final = `${name} (${n++})`;
       pid = rid(8);
       p = quiz.players[pid] = {
+        uid: decoded ? decoded.uid : '',
         name: final,
         avatar: cleanAvatar(avatar),
-        score: 0, correct: 0, totalMs: 0, answers: {}, joinedAt: Date.now(), online: 0,
+        score: 0,
+        correct: 0,
+        totalMs: 0,
+        answers: {},
+        joinedAt: Date.now(),
+        online: 0,
       };
       invalidateRank(quiz);
       save();
+    } else {
+      if (decoded && !p.uid) {
+        p.uid = decoded.uid;
+      }
+      if (avatar && quiz.status === 'lobby') {
+        p.avatar = cleanAvatar(avatar);
+      }
     }
+
     if (socket.data.pid && socket.data.quizId) leavePlayer(socket);
     socket.data = { quizId: quiz.id, pid, role: 'player' };
     socket.join('play:' + quiz.id);
@@ -610,7 +729,6 @@ io.on('connection', (socket) => {
     invalidateRank(quiz);
     done({ ok: true });
     hostDirty(quiz); tickDirty(quiz); save();
-    // all remaining online players answered? reveal early (after a short pause)
     maybeEarlyReveal(quiz);
   });
 
@@ -637,4 +755,4 @@ io.on('connection', (socket) => {
 
 load();
 resumeAll();
-server.listen(PORT, '0.0.0.0', () => console.log(`QuizLive running on http://localhost:${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`WeLearn by Aspira running on http://localhost:${PORT}`));

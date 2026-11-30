@@ -1,0 +1,456 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connectivity check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // ---------- Global Security Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower().matches('^[^@]+@aspiradiagnostics\\.com$');
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email in [
+        'ajay.kumar@aspiradiagnostics.com',
+        'hitesh.bhanushali@aspiradiagnostics.com'
+      ];
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isHost() {
+      return isVerified() && (
+        isAdmin() ||
+        (
+          exists(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)).data.role in ['host', 'admin'] &&
+          get(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)).data.disabled == false
+        )
+      );
+    }
+
+    function isActiveUser() {
+      return isVerified() && (
+        !exists(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)).data.disabled == false
+      );
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'avatar', 'department', 'role', 'disabled', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'avatar', 'department', 'role', 'disabled', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 16 &&
+        data.department is string && data.department.size() <= 80 &&
+        data.role in ['employee', 'host', 'admin'] &&
+        data.disabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'avatar', 'department', 'role', 'disabled', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'avatar', 'department', 'role', 'disabled', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 16 &&
+        data.department is string && data.department.size() <= 80 &&
+        data.role in ['employee', 'host', 'admin'] &&
+        data.disabled is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll(['title', 'description', 'category', 'published', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'description', 'category', 'published', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.category is string && data.category.size() <= 80 &&
+        data.published is bool &&
+        data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 10000 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCourseVideo(data) {
+      return data.keys().hasAll(['courseId', 'title', 'description', 'videoUrl', 'durationLabel', 'orderIndex', 'published', 'quizId', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['courseId', 'title', 'description', 'videoUrl', 'durationLabel', 'orderIndex', 'published', 'quizId', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.courseId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.videoUrl is string && data.videoUrl.size() >= 5 && data.videoUrl.size() <= 500 &&
+        data.durationLabel is string && data.durationLabel.size() <= 30 &&
+        data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 10000 &&
+        data.published is bool &&
+        data.quizId is string && data.quizId.size() <= 128 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVideoQuiz(data) {
+      return data.keys().hasAll(['courseId', 'videoId', 'title', 'pointsPerQuestion', 'passPercent', 'published', 'questions', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['courseId', 'videoId', 'title', 'pointsPerQuestion', 'passPercent', 'published', 'questions', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.courseId) &&
+        isValidId(data.videoId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+        data.pointsPerQuestion is int && data.pointsPerQuestion >= 10 && data.pointsPerQuestion <= 1000 &&
+        data.passPercent is int && data.passPercent >= 0 && data.passPercent <= 100 &&
+        data.published is bool &&
+        data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 100 && data.questions[0] is map &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVideoProgress(data) {
+      return data.keys().hasAll(['userId', 'courseId', 'videoId', 'watchedSeconds', 'durationSeconds', 'percentWatched', 'completed', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'courseId', 'videoId', 'watchedSeconds', 'durationSeconds', 'percentWatched', 'completed', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        isValidId(data.courseId) &&
+        isValidId(data.videoId) &&
+        data.watchedSeconds is number && data.watchedSeconds >= 0 && data.watchedSeconds <= 86400 &&
+        data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
+        data.percentWatched is number && data.percentWatched >= 0 && data.percentWatched <= 100 &&
+        data.completed is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuizAttempt(data) {
+      return data.keys().hasAll(['userId', 'quizId', 'videoId', 'courseId', 'quizTitle', 'score', 'maxScore', 'correctCount', 'totalQuestions', 'passed', 'answers', 'quarterKey', 'fyKey', 'submittedAt']) &&
+        data.keys().hasOnly(['userId', 'quizId', 'videoId', 'courseId', 'quizTitle', 'score', 'maxScore', 'correctCount', 'totalQuestions', 'passed', 'answers', 'quarterKey', 'fyKey', 'submittedAt']) &&
+        isValidId(data.userId) &&
+        isValidId(data.quizId) &&
+        isValidId(data.videoId) &&
+        isValidId(data.courseId) &&
+        data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 160 &&
+        data.score is int && data.score >= 0 && data.score <= 200000 &&
+        data.maxScore is int && data.maxScore >= 1 && data.maxScore <= 200000 &&
+        data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 100 &&
+        data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100 &&
+        data.passed is bool &&
+        data.answers is list && data.answers.size() >= 1 && data.answers.size() <= 100 && data.answers[0] is map &&
+        data.quarterKey is string && data.quarterKey.size() >= 4 && data.quarterKey.size() <= 30 &&
+        data.fyKey is string && data.fyKey.size() >= 4 && data.fyKey.size() <= 20 &&
+        data.submittedAt is timestamp;
+    }
+
+    function isValidLiveQuiz(data) {
+      return data.keys().hasAll(['title', 'defaultTime', 'revealTime', 'speedBonus', 'shuffleQuestions', 'countsTowardLeaderboard', 'openOnQuizTab', 'activeCode', 'activeServerId', 'status', 'questions', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'defaultTime', 'revealTime', 'speedBonus', 'shuffleQuestions', 'countsTowardLeaderboard', 'openOnQuizTab', 'activeCode', 'activeServerId', 'status', 'questions', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+        data.defaultTime is int && data.defaultTime >= 5 && data.defaultTime <= 600 &&
+        data.revealTime is int && data.revealTime >= 3 && data.revealTime <= 120 &&
+        data.speedBonus is bool &&
+        data.shuffleQuestions is bool &&
+        data.countsTowardLeaderboard is bool &&
+        data.openOnQuizTab is bool &&
+        data.activeCode is string && data.activeCode.size() <= 12 &&
+        data.activeServerId is string && data.activeServerId.size() <= 64 &&
+        data.status in ['draft', 'lobby', 'running', 'ended'] &&
+        data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 200 && data.questions[0] is map &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLiveQuizRun(data) {
+      return data.keys().hasAll(['liveQuizId', 'code', 'title', 'countsTowardLeaderboard', 'quarterKey', 'fyKey', 'hostUid', 'playerCount', 'standings', 'endedAt']) &&
+        data.keys().hasOnly(['liveQuizId', 'code', 'title', 'countsTowardLeaderboard', 'quarterKey', 'fyKey', 'hostUid', 'playerCount', 'standings', 'endedAt']) &&
+        data.liveQuizId is string && data.liveQuizId.size() <= 128 &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 12 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+        data.countsTowardLeaderboard is bool &&
+        data.quarterKey is string && data.quarterKey.size() >= 4 && data.quarterKey.size() <= 30 &&
+        data.fyKey is string && data.fyKey.size() >= 4 && data.fyKey.size() <= 20 &&
+        isValidId(data.hostUid) &&
+        data.playerCount is int && data.playerCount >= 0 && data.playerCount <= 5000 &&
+        data.standings is list && data.standings.size() <= 500 &&
+        (data.standings.size() == 0 || data.standings[0] is map) &&
+        data.endedAt is timestamp;
+    }
+
+    function isValidScoreEntry(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'avatar', 'sourceType', 'sourceId', 'sourceTitle', 'points', 'correctCount', 'totalQuestions', 'quarterKey', 'fyKey', 'awardedAt']) &&
+        data.keys().hasOnly(['userId', 'displayName', 'avatar', 'sourceType', 'sourceId', 'sourceTitle', 'points', 'correctCount', 'totalQuestions', 'quarterKey', 'fyKey', 'awardedAt']) &&
+        isValidId(data.userId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 16 &&
+        data.sourceType in ['video_quiz', 'live_quiz'] &&
+        data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128 &&
+        data.sourceTitle is string && data.sourceTitle.size() >= 1 && data.sourceTitle.size() <= 160 &&
+        data.points is int && data.points >= 0 && data.points <= 200000 &&
+        data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 500 &&
+        data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 500 &&
+        data.quarterKey is string && data.quarterKey.size() >= 4 && data.quarterKey.size() <= 30 &&
+        data.fyKey is string && data.fyKey.size() >= 4 && data.fyKey.size() <= 20 &&
+        data.awardedAt is timestamp;
+    }
+
+    // ---------- Collection Rules ----------
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow list: if isVerified() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(uid) &&
+        isOwner(uid) &&
+        isValidUserPrivate(incoming()) &&
+        incoming().uid == uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().disabled == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().role == 'employee' || (incoming().role == 'admin' && isBootstrappedAdmin()));
+      allow update: if isValidId(uid) &&
+        isValidUserPrivate(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'department', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'disabled', 'displayName', 'avatar', 'department', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /publicProfiles/{uid} {
+      allow get: if isValidId(uid) && isVerified();
+      allow list: if isVerified() && resource.data.role in ['employee', 'host', 'admin'];
+      allow create: if isValidId(uid) &&
+        isOwner(uid) &&
+        isValidPublicProfile(incoming()) &&
+        incoming().uid == uid &&
+        incoming().disabled == false &&
+        incoming().updatedAt == request.time &&
+        (incoming().role == 'employee' || (incoming().role == 'admin' && isBootstrappedAdmin()));
+      allow update: if isValidId(uid) &&
+        isValidPublicProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'department', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'disabled', 'displayName', 'avatar', 'department', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(uid) &&
+        isAdmin() &&
+        isValidAdminRecord(incoming()) &&
+        incoming().uid == uid &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    match /courses/{courseId} {
+      allow get: if isValidId(courseId) && isVerified();
+      allow list: if isVerified() && resource.data.published in [true, false];
+      allow create: if isValidId(courseId) &&
+        isAdmin() &&
+        isValidCourse(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(courseId) &&
+        isAdmin() &&
+        isValidCourse(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'published', 'orderIndex', 'updatedAt']);
+      allow delete: if isValidId(courseId) && isAdmin();
+    }
+
+    match /videos/{videoId} {
+      allow get: if isValidId(videoId) && isVerified();
+      allow list: if isVerified() && resource.data.published in [true, false];
+      allow create: if isValidId(videoId) &&
+        isAdmin() &&
+        isValidCourseVideo(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/courses/$(incoming().courseId));
+      allow update: if isValidId(videoId) &&
+        isAdmin() &&
+        isValidCourseVideo(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['courseId', 'title', 'description', 'videoUrl', 'durationLabel', 'orderIndex', 'published', 'quizId', 'updatedAt']);
+      allow delete: if isValidId(videoId) && isAdmin();
+    }
+
+    match /videoQuizzes/{quizId} {
+      allow get: if isValidId(quizId) && isVerified();
+      allow list: if isVerified() && resource.data.published in [true, false];
+      allow create: if isValidId(quizId) &&
+        isAdmin() &&
+        isValidVideoQuiz(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/courses/$(incoming().courseId)) &&
+        exists(/databases/$(database)/documents/videos/$(incoming().videoId));
+      allow update: if isValidId(quizId) &&
+        isAdmin() &&
+        isValidVideoQuiz(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'pointsPerQuestion', 'passPercent', 'published', 'questions', 'updatedAt']);
+      allow delete: if isValidId(quizId) && isAdmin();
+    }
+
+    match /videoProgress/{progressId} {
+      allow get: if isValidId(progressId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.userId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(progressId) &&
+        isActiveUser() &&
+        isValidVideoProgress(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        progressId == (request.auth.uid + '_' + incoming().videoId) &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/videos/$(incoming().videoId));
+      allow update: if isValidId(progressId) &&
+        isActiveUser() &&
+        isOwner(existing().userId) &&
+        isValidVideoProgress(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().courseId == existing().courseId &&
+        incoming().videoId == existing().videoId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['watchedSeconds', 'durationSeconds', 'percentWatched', 'completed', 'updatedAt']) &&
+        (existing().completed == false || incoming().completed == true);
+      allow delete: if isValidId(progressId) && isAdmin();
+    }
+
+    match /quizAttempts/{attemptId} {
+      allow get: if isValidId(attemptId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.userId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(attemptId) &&
+        isActiveUser() &&
+        isValidQuizAttempt(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        attemptId == (request.auth.uid + '_' + incoming().quizId) &&
+        incoming().submittedAt == request.time &&
+        exists(/databases/$(database)/documents/videoQuizzes/$(incoming().quizId)) &&
+        existsAfter(/databases/$(database)/documents/scoreEntries/$('vq_' + request.auth.uid + '_' + incoming().quizId));
+      allow update: if false;
+      allow delete: if isValidId(attemptId) && isAdmin();
+    }
+
+    match /liveQuizzes/{liveQuizId} {
+      allow get: if isValidId(liveQuizId) && isVerified();
+      allow list: if isVerified() && resource.data.status in ['draft', 'lobby', 'running', 'ended'];
+      allow create: if isValidId(liveQuizId) &&
+        isHost() &&
+        isValidLiveQuiz(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(liveQuizId) &&
+        isHost() &&
+        isValidLiveQuiz(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || existing().createdBy == request.auth.uid) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'defaultTime', 'revealTime', 'speedBonus', 'shuffleQuestions', 'countsTowardLeaderboard', 'openOnQuizTab', 'activeCode', 'activeServerId', 'status', 'questions', 'updatedAt']);
+      allow delete: if isValidId(liveQuizId) && (isAdmin() || (isHost() && existing().createdBy == request.auth.uid));
+    }
+
+    match /liveQuizRuns/{runId} {
+      allow get: if isValidId(runId) && isVerified();
+      allow list: if isVerified() && resource.data.countsTowardLeaderboard in [true, false];
+      allow create: if isValidId(runId) &&
+        isHost() &&
+        isValidLiveQuizRun(incoming()) &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().endedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(runId) && isAdmin();
+    }
+
+    match /scoreEntries/{entryId} {
+      allow get: if isValidId(entryId) && isVerified();
+      allow list: if isVerified() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.sourceType in ['video_quiz', 'live_quiz']
+      );
+      allow create: if isValidId(entryId) &&
+        isActiveUser() &&
+        isValidScoreEntry(incoming()) &&
+        incoming().awardedAt == request.time &&
+        (
+          (
+            incoming().userId == request.auth.uid &&
+            (
+              (incoming().sourceType == 'video_quiz' &&
+                entryId == ('vq_' + request.auth.uid + '_' + incoming().sourceId) &&
+                existsAfter(/databases/$(database)/documents/quizAttempts/$(request.auth.uid + '_' + incoming().sourceId))) ||
+              incoming().sourceType == 'live_quiz'
+            )
+          ) ||
+          isHost()
+        );
+      allow update: if false;
+      allow delete: if isValidId(entryId) && isAdmin();
+    }
+  }
+}

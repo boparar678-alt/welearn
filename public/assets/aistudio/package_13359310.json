@@ -1,0 +1,32 @@
+{
+  "name": "welearn-by-aspira",
+  "version": "2.0.0",
+  "private": true,
+  "description": "WeLearn by Aspira \u2013 video courses, video quizzes, live quizzes and quarterly/FY leaderboards",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "npm install --prefix client --include=dev && npm run build --prefix client",
+    "start": "node server/index.js",
+    "dev": "npm run build && node server/index.js",
+    "dev:watch": "node --env-file=.env --watch server/index.js",
+    "dev:client": "npm run dev --prefix client",
+    "test": "node test/api.test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "compression": "^1.8.2",
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "nodemailer": "^10.6.1",
+    "pg": "^8.23.1",
+    "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
+  }
+}

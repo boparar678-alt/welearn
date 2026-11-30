@@ -1,0 +1,534 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { CheckCircle2, Volume2, VolumeX, XCircle } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { recordLiveScoreForPlayer } from '../lib/dbService';
+import {
+  isSfxMuted,
+  launchCelebration,
+  playCorrect,
+  playFanfare,
+  playLeaderboardChange,
+  playTap,
+  playWrong,
+  setSfxMuted,
+  unlockAudio,
+} from '../lib/sfx';
+import { createSocket } from '../lib/socket';
+import { AVATAR_OPTIONS } from '../lib/types';
+
+interface PublicState {
+  status: 'lobby' | 'running' | 'ended';
+  title: string;
+  code: string;
+  liveQuizId: string;
+  countsTowardLeaderboard: boolean;
+  runId: string;
+  total: number;
+  qIndex: number;
+  phase: 'countdown' | 'question' | 'reveal' | null;
+  endsAt: number;
+  now: number;
+  players: number;
+  question?: { text: string; options: string[]; image?: string; time: number };
+  answer?: number;
+  explanation?: string;
+  top?: Array<{ rank: number; name: string; avatar: string; score: number; correct: number }>;
+}
+
+interface PersonalState {
+  uid: string;
+  name: string;
+  avatar: string;
+  score: number;
+  correct: number;
+  answered: number;
+  qIndex: number;
+  rank: number | null;
+  players: number;
+  answer: { c: number; ok?: boolean; pts?: number } | null;
+}
+
+const LETTERS = 'ABCDEF';
+const TILE_COLORS = [
+  'bg-[#2e3890] hover:bg-[#232b73] text-white',
+  'bg-[#e71d2e] hover:bg-[#c81625] text-white',
+  'bg-amber-600 hover:bg-amber-700 text-white',
+  'bg-emerald-600 hover:bg-emerald-700 text-white',
+  'bg-purple-600 hover:bg-purple-700 text-white',
+  'bg-sky-600 hover:bg-sky-700 text-white',
+];
+
+export const LivePlayPage: React.FC = () => {
+  const { code: paramCode = '' } = useParams();
+  const { firebaseUser, profile, getIdToken } = useAuth();
+
+  const [codeInput, setCodeInput] = useState(paramCode.toUpperCase());
+  const [nameInput, setNameInput] = useState(profile?.displayName || '');
+  const [avatar, setAvatar] = useState(profile?.avatar || AVATAR_OPTIONS[0]);
+  const [joinedCode, setJoinedCode] = useState('');
+  const [state, setState] = useState<PublicState | null>(null);
+  const [you, setYou] = useState<PersonalState | null>(null);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [kicked, setKicked] = useState(false);
+  const [muted, setMuted] = useState(isSfxMuted());
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [picking, setPicking] = useState(false);
+
+  const socketRef = useRef<ReturnType<typeof createSocket> | null>(null);
+  const skewRef = useRef(0);
+  const prevRankRef = useRef<number | null>(null);
+  const revealedQRef = useRef<number>(-1);
+  const endedCelebratedRef = useRef<string>('');
+  const scoreSavedRunRef = useRef<string>('');
+
+  useEffect(() => {
+    if (profile) {
+      setNameInput((prev) => prev || profile.displayName);
+      setAvatar((prev) => (prev === AVATAR_OPTIONS[0] && profile.avatar ? profile.avatar : prev));
+    }
+  }, [profile]);
+
+  useEffect(() => {
+    const clean = paramCode.trim().toUpperCase();
+    if (!clean) return;
+    setCodeInput(clean);
+    const savedPid = localStorage.getItem(`welearn_pid_${clean}`);
+    if (savedPid || profile?.displayName) {
+      void connectAndJoin(clean, nameInput || profile?.displayName || '', avatar, savedPid || undefined);
+    }
+    return () => {
+      socketRef.current?.disconnect();
+      socketRef.current = null;
+    };
+  }, [paramCode]);
+
+  async function connectAndJoin(code: string, name: string, chosenAvatar: string, existingPid?: string) {
+    unlockAudio();
+    setJoinError(null);
+    setKicked(false);
+
+    if (socketRef.current) {
+      socketRef.current.disconnect();
+      socketRef.current = null;
+    }
+
+    const s = createSocket();
+    socketRef.current = s;
+    const idToken = await getIdToken();
+
+    const doJoin = () => {
+      s.emit(
+        'player:join',
+        {
+          code,
+          name: name.trim(),
+          avatar: chosenAvatar,
+          pid: existingPid || localStorage.getItem(`welearn_pid_${code}`) || undefined,
+          idToken,
+        },
+        (res: { ok?: boolean; error?: string; pid?: string; state?: PublicState; you?: PersonalState }) => {
+          if (res?.error) {
+            setJoinError(res.error);
+            s.disconnect();
+            return;
+          }
+          if (res?.pid) {
+            localStorage.setItem(`welearn_pid_${code}`, res.pid);
+          }
+          if (res?.state) {
+            skewRef.current = res.state.now - Date.now();
+            setState(res.state);
+          }
+          if (res?.you) setYou(res.you);
+          setJoinedCode(code);
+        }
+      );
+    };
+
+    s.on('connect', doJoin);
+    s.on('state', (next: PublicState) => {
+      skewRef.current = next.now - Date.now();
+      setState(next);
+    });
+    s.on('you', (nextYou: PersonalState | null) => {
+      if (nextYou) setYou(nextYou);
+    });
+    s.on('tick', (t: { players: number }) => {
+      setState((prev) => (prev ? { ...prev, players: t.players } : prev));
+    });
+    s.on('kicked', () => {
+      setKicked(true);
+      setJoinedCode('');
+      setState(null);
+      localStorage.removeItem(`welearn_pid_${code}`);
+    });
+    s.on('reset', () => {
+      setJoinedCode('');
+      setState(null);
+      setYou(null);
+      localStorage.removeItem(`welearn_pid_${code}`);
+    });
+
+    if (s.connected) doJoin();
+  }
+
+  useEffect(() => {
+    if (!state || !state.endsAt) {
+      setSecondsLeft(0);
+      return;
+    }
+    const tick = () => {
+      const serverNow = Date.now() + skewRef.current;
+      setSecondsLeft(Math.max(0, Math.ceil((state.endsAt - serverNow) / 1000)));
+    };
+    tick();
+    const tid = window.setInterval(tick, 250);
+    return () => window.clearInterval(tid);
+  }, [state?.endsAt, state?.phase, state?.qIndex]);
+
+  useEffect(() => {
+    if (!state || !you) return;
+
+    if (state.status === 'running' && state.phase === 'reveal' && revealedQRef.current !== state.qIndex) {
+      revealedQRef.current = state.qIndex;
+      if (you.answer?.ok === true) playCorrect();
+      else if (you.answer?.ok === false) playWrong();
+
+      if (you.rank && prevRankRef.current && you.rank < prevRankRef.current) {
+        playLeaderboardChange();
+      }
+      if (you.rank) prevRankRef.current = you.rank;
+    }
+
+    if (state.status === 'ended' && state.runId) {
+      if (endedCelebratedRef.current !== state.runId) {
+        endedCelebratedRef.current = state.runId;
+        playFanfare();
+        launchCelebration();
+      }
+      if (
+        firebaseUser &&
+        profile &&
+        state.countsTowardLeaderboard &&
+        you.answered > 0 &&
+        scoreSavedRunRef.current !== state.runId
+      ) {
+        scoreSavedRunRef.current = state.runId;
+        void recordLiveScoreForPlayer({
+          uid: firebaseUser.uid,
+          displayName: profile.displayName || you.name,
+          avatar: profile.avatar || you.avatar,
+          runId: state.runId,
+          quizTitle: state.title,
+          score: you.score,
+          correctCount: you.correct,
+          totalQuestions: state.total,
+        }).catch(() => {});
+      }
+    }
+  }, [state, you, firebaseUser, profile]);
+
+  function handleJoinSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = codeInput.trim().toUpperCase();
+    if (!clean) {
+      setJoinError('Enter the 6-character live quiz code.');
+      return;
+    }
+    if (!nameInput.trim()) {
+      setJoinError('Enter your display name.');
+      return;
+    }
+    void connectAndJoin(clean, nameInput, avatar);
+  }
+
+  function submitAnswer(choiceIdx: number) {
+    if (!state || !socketRef.current || picking || you?.answer) return;
+    setPicking(true);
+    playTap();
+    socketRef.current.emit(
+      'player:answer',
+      { qIndex: state.qIndex, choice: choiceIdx },
+      (res: { ok?: boolean; error?: string }) => {
+        setPicking(false);
+        if (res?.ok) {
+          setYou((prev) => (prev ? { ...prev, answer: { c: choiceIdx } } : prev));
+        }
+      }
+    );
+  }
+
+  const topPodium = useMemo(() => (state?.top || []).slice(0, 3), [state?.top]);
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      {/* Standalone Non-Linking Brand Header — No Navigation to Courses/Home/Admin */}
+      <header className="bg-white border-b border-slate-200">
+        <div className="max-w-3xl mx-auto px-4 h-16 flex items-center justify-between">
+          <img
+            src="/assets/aistudio/welearn-logo-wide_2104f581.svg"
+            alt="WeLearn by Aspira"
+            className="h-9 w-auto block"
+          />
+          <button
+            type="button"
+            onClick={() => setMuted(setSfxMuted(!muted))}
+            className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 flex items-center justify-center px-4 py-8">
+        <div className="w-full max-w-2xl">
+          {kicked && (
+            <div className="mb-4 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium text-center">
+              You were removed from the session by the host.
+            </div>
+          )}
+
+          {!joinedCode || !state ? (
+            <form
+              onSubmit={handleJoinSubmit}
+              className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm space-y-5"
+            >
+              <div className="text-center space-y-1">
+                <h1 className="font-display text-2xl font-extrabold text-slate-900">
+                  Join Live Quiz
+                </h1>
+                <p className="text-sm text-slate-600">
+                  Confirm your name and pick an avatar to enter the lobby.
+                </p>
+              </div>
+
+              {!paramCode && (
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-semibold text-slate-700">Live Quiz Code</span>
+                  <input
+                    type="text"
+                    required
+                    value={codeInput}
+                    onChange={(e) =>
+                      setCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))
+                    }
+                    placeholder="K7M9P2"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-300 font-mono text-base font-bold tracking-widest uppercase"
+                  />
+                </label>
+              )}
+
+              <label className="block space-y-1.5">
+                <span className="text-sm font-semibold text-slate-700">Your Name</span>
+                <input
+                  type="text"
+                  required
+                  maxLength={30}
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  placeholder="Enter your name"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm"
+                />
+              </label>
+
+              <div className="space-y-2">
+                <div className="text-sm font-semibold text-slate-700">Pick Avatar</div>
+                <div className="grid grid-cols-8 gap-2">
+                  {AVATAR_OPTIONS.map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      onClick={() => setAvatar(a)}
+                      className={`h-10 rounded-xl text-xl flex items-center justify-center border cursor-pointer ${
+                        avatar === a
+                          ? 'border-[#2e3890] bg-[#2e3890]/10'
+                          : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                      }`}
+                    >
+                      {a}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {joinError && (
+                <div className="px-4 py-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium">
+                  {joinError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl bg-[#2e3890] hover:bg-[#232b73] text-white font-semibold text-sm cursor-pointer"
+              >
+                Enter Lobby
+              </button>
+            </form>
+          ) : state.status === 'lobby' ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-4">
+              <div className="text-5xl">{you?.avatar || avatar}</div>
+              <h1 className="font-display text-2xl font-extrabold text-slate-900">
+                You&apos;re in, {you?.name || nameInput}!
+              </h1>
+              <p className="text-sm text-slate-600">
+                Quiz: <strong>{state.title}</strong> · Code{' '}
+                <span className="font-mono font-bold text-[#2e3890]">{state.code}</span>
+              </p>
+              <div className="inline-block px-4 py-2 rounded-xl bg-slate-100 text-sm font-semibold text-slate-700">
+                Waiting for host to start · {state.players} joined
+              </div>
+            </div>
+          ) : state.status === 'running' && state.phase === 'countdown' ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#e71d2e]">
+                Get Ready
+              </div>
+              <div className="font-display text-6xl font-extrabold text-[#2e3890] tabular-nums">
+                {Math.max(1, secondsLeft)}
+              </div>
+              <p className="text-sm text-slate-600">First question coming up...</p>
+            </div>
+          ) : state.status === 'running' && state.phase === 'question' && state.question ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Question {state.qIndex + 1} of {state.total}
+                </span>
+                <span className="font-mono text-lg font-bold px-3 py-1 rounded-lg bg-[#2e3890]/10 text-[#2e3890] tabular-nums">
+                  {secondsLeft}s
+                </span>
+              </div>
+
+              <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900">
+                {state.question.text}
+              </h2>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {state.question.options.map((opt, oi) => {
+                  const pickedThis = you?.answer?.c === oi;
+                  const disabled = Boolean(you?.answer) || picking;
+                  return (
+                    <button
+                      key={oi}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => submitAnswer(oi)}
+                      className={`p-4 rounded-xl text-left font-semibold text-sm sm:text-base transition-all flex items-center gap-3 cursor-pointer disabled:cursor-default ${
+                        TILE_COLORS[oi % TILE_COLORS.length]
+                      } ${
+                        you?.answer && !pickedThis ? 'opacity-40' : ''
+                      } ${pickedThis ? 'ring-4 ring-slate-900/30' : ''}`}
+                    >
+                      <span className="w-7 h-7 rounded-lg bg-white/20 font-mono text-xs font-bold flex items-center justify-center shrink-0">
+                        {LETTERS[oi]}
+                      </span>
+                      <span>{opt}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {you?.answer && (
+                <div className="text-center text-sm font-semibold text-slate-600">
+                  Answer locked in! Waiting for reveal...
+                </div>
+              )}
+            </div>
+          ) : state.status === 'running' && state.phase === 'reveal' ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5 text-center">
+              {you?.answer?.ok ? (
+                <>
+                  <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
+                  <h2 className="font-display text-2xl font-extrabold text-emerald-800">
+                    Correct! +{you.answer.pts} pts
+                  </h2>
+                </>
+              ) : (
+                <>
+                  <XCircle className="w-12 h-12 text-rose-600 mx-auto" />
+                  <h2 className="font-display text-2xl font-extrabold text-rose-800">
+                    {you?.answer ? 'Not quite!' : 'Time up!'}
+                  </h2>
+                </>
+              )}
+
+              {typeof state.answer === 'number' && state.question && (
+                <div className="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-semibold">
+                  Correct Answer: {LETTERS[state.answer]}. {state.question.options[state.answer]}
+                </div>
+              )}
+
+              {state.explanation && (
+                <p className="text-sm text-slate-600 bg-slate-50 rounded-xl p-3 border border-slate-100">
+                  {state.explanation}
+                </p>
+              )}
+
+              <div className="flex items-center justify-center gap-6 pt-2 border-t border-slate-100 text-sm">
+                <div>
+                  <span className="text-slate-500">Your Score:</span>{' '}
+                  <strong className="font-mono text-[#2e3890] tabular-nums">
+                    {you?.score.toLocaleString()}
+                  </strong>
+                </div>
+                {you?.rank && (
+                  <div>
+                    <span className="text-slate-500">Rank:</span>{' '}
+                    <strong className="tabular-nums">
+                      #{you.rank} / {you.players}
+                    </strong>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            /* ENDED SCREEN — NO Back to Home / Upload / Host links */
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6 text-center animate-winner-pop">
+              <div className="text-4xl">{you?.avatar || avatar}</div>
+              <div className="space-y-1">
+                <div className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                  Quiz Finished
+                </div>
+                <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900">
+                  {state.title}
+                </h1>
+                {you && (
+                  <p className="text-base font-semibold text-[#2e3890] tabular-nums">
+                    Final Score: {you.score.toLocaleString()} pts
+                    {you.rank ? ` · Rank #${you.rank} of ${you.players}` : ''}
+                  </p>
+                )}
+              </div>
+
+              {topPodium.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
+                  {topPodium.map((p, idx) => (
+                    <div
+                      key={`${p.rank}_${p.name}`}
+                      className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-1"
+                    >
+                      <div className="text-2xl">{idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉'}</div>
+                      <div className="text-2xl">{p.avatar}</div>
+                      <div className="font-display font-bold text-sm text-slate-900 truncate">
+                        {p.name}
+                      </div>
+                      <div className="font-mono text-xs font-bold text-[#2e3890] tabular-nums">
+                        {p.score.toLocaleString()} pts
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <p className="pt-4 border-t border-slate-100 text-sm font-medium text-slate-600">
+                Thanks for Playing! You may close this browser tab now.
+              </p>
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+};

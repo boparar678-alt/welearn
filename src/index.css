@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --brand-indigo: #2e3890;
+    --brand-red: #e71d2e;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+    margin: 0;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes winnerPop {
+  0% { opacity: 0; transform: scale(0.92) translateY(10px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes podiumRise {
+  0% { opacity: 0; transform: translateY(20px) scale(0.95); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.animate-winner-pop {
+  animation: winnerPop 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-podium-1 {
+  animation: podiumRise 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+.animate-podium-2 {
+  animation: podiumRise 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.2s both;
+}
+.animate-podium-3 {
+  animation: podiumRise 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.32s both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-winner-pop,
+  .animate-podium-1,
+  .animate-podium-2,
+  .animate-podium-3 {
+    animation: none !important;
+  }
+}

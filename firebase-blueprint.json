@@ -1,0 +1,244 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user account record with email and role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatar": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "department": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["employee", "host", "admin"] },
+        "disabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "avatar", "department", "role", "disabled", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Non-PII public profile used for leaderboards and live quiz displays.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatar": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "department": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["employee", "host", "admin"] },
+        "disabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "avatar", "department", "role", "disabled", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Marker document granting admin access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Training video course container.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "maxLength": 80 },
+        "published": { "type": "boolean" },
+        "orderIndex": { "type": "integer" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "category", "published", "orderIndex", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CourseVideo": {
+      "title": "CourseVideo",
+      "description": "Ordered video lesson inside a course with optional linked quiz.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "videoUrl": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "durationLabel": { "type": "string", "maxLength": 30 },
+        "orderIndex": { "type": "integer" },
+        "published": { "type": "boolean" },
+        "quizId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "title", "description", "videoUrl", "durationLabel", "orderIndex", "published", "quizId", "createdBy", "createdAt", "updatedAt"]
+    },
+    "VideoQuiz": {
+      "title": "VideoQuiz",
+      "description": "Post-video assessment unlocked once the learner finishes watching the video.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "videoId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "pointsPerQuestion": { "type": "integer" },
+        "passPercent": { "type": "integer" },
+        "published": { "type": "boolean" },
+        "questions": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "videoId", "title", "pointsPerQuestion", "passPercent", "published", "questions", "createdBy", "createdAt", "updatedAt"]
+    },
+    "VideoProgress": {
+      "title": "VideoProgress",
+      "description": "Learner watch progress for a course video.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "videoId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "watchedSeconds": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "percentWatched": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "courseId", "videoId", "watchedSeconds", "durationSeconds", "percentWatched", "completed", "updatedAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Single recorded attempt for a video quiz.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "videoId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "score": { "type": "integer" },
+        "maxScore": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "passed": { "type": "boolean" },
+        "answers": { "type": "array" },
+        "quarterKey": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "fyKey": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "quizId", "videoId", "courseId", "quizTitle", "score", "maxScore", "correctCount", "totalQuestions", "passed", "answers", "quarterKey", "fyKey", "submittedAt"]
+    },
+    "LiveQuiz": {
+      "title": "LiveQuiz",
+      "description": "Host-created live quiz configuration and question bank.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "defaultTime": { "type": "integer" },
+        "revealTime": { "type": "integer" },
+        "speedBonus": { "type": "boolean" },
+        "shuffleQuestions": { "type": "boolean" },
+        "countsTowardLeaderboard": { "type": "boolean" },
+        "openOnQuizTab": { "type": "boolean" },
+        "activeCode": { "type": "string", "maxLength": 12 },
+        "activeServerId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["draft", "lobby", "running", "ended"] },
+        "questions": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "defaultTime", "revealTime", "speedBonus", "shuffleQuestions", "countsTowardLeaderboard", "openOnQuizTab", "activeCode", "activeServerId", "status", "questions", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LiveQuizRun": {
+      "title": "LiveQuizRun",
+      "description": "Completed live quiz run standings.",
+      "type": "object",
+      "properties": {
+        "liveQuizId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "countsTowardLeaderboard": { "type": "boolean" },
+        "quarterKey": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "fyKey": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "playerCount": { "type": "integer" },
+        "standings": { "type": "array" },
+        "endedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["liveQuizId", "code", "title", "countsTowardLeaderboard", "quarterKey", "fyKey", "hostUid", "playerCount", "standings", "endedAt"]
+    },
+    "ScoreEntry": {
+      "title": "ScoreEntry",
+      "description": "Quarterly and financial-year ledger entry for the Master Leaderboard.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatar": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "sourceType": { "type": "string", "enum": ["video_quiz", "live_quiz"] },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "points": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "quarterKey": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "fyKey": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "awardedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "avatar", "sourceType", "sourceId", "sourceTitle", "points", "correctCount", "totalQuestions", "quarterKey", "fyKey", "awardedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private user account profiles with PII isolated."
+    },
+    "/publicProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public display names and avatars without PII."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role grants."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Video courses."
+    },
+    "/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/CourseVideo" },
+      "description": "Ordered videos linked to courses."
+    },
+    "/videoQuizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/VideoQuiz" },
+      "description": "Post-video quizzes."
+    },
+    "/videoProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/VideoProgress" },
+      "description": "Per-user video watch progress."
+    },
+    "/quizAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Per-user video quiz attempts."
+    },
+    "/liveQuizzes/{liveQuizId}": {
+      "schema": { "$ref": "#/entities/LiveQuiz" },
+      "description": "Live quiz definitions created by hosts and admins."
+    },
+    "/liveQuizRuns/{runId}": {
+      "schema": { "$ref": "#/entities/LiveQuizRun" },
+      "description": "Archived live quiz session leaderboards."
+    },
+    "/scoreEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/ScoreEntry" },
+      "description": "Master leaderboard points ledger tagged by quarter and financial year."
+    }
+  }
+}
