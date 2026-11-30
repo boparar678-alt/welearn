@@ -3,7 +3,8 @@
  * WeLearn by Aspira — Express + Socket.IO Server
  * - Serves built Vite React SPA (dist/) and static assets (public/)
  * - Built-in @aspiradiagnostics.com email/password auth (scrypt + HMAC-SHA256 sessions)
- * - Persistent server-side JSON store (data/app-db.json & data/quizzes.json)
+ * - Persistent storage: PostgreSQL via DATABASE_URL (recommended for Render/cloud),
+ *   with automatic local JSON fallback (data/app-db.json & data/quizzes.json)
  * - Socket.IO real-time live quiz engine + db:changed live sync
  */
 const express = require('express');
@@ -14,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
+const { Pool } = require('pg');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -211,8 +213,28 @@ function clearSessionCookie(res, req) {
 }
 
 /* ------------------------------------------------------------------ */
-/* App Database Persistence (data/app-db.json)                        */
+/* Database Layer (PostgreSQL via DATABASE_URL, or local JSON files)  */
 /* ------------------------------------------------------------------ */
+const rawDatabaseUrl = (process.env.DATABASE_URL || '').trim();
+const usePgSsl =
+  Boolean(rawDatabaseUrl) &&
+  !/sslmode=disable/i.test(rawDatabaseUrl) &&
+  !/localhost|127\.0\.0\.1/i.test(rawDatabaseUrl);
+
+const pgPool = rawDatabaseUrl
+  ? new Pool({
+      connectionString: rawDatabaseUrl,
+      ssl: usePgSsl ? { rejectUnauthorized: false } : false,
+      max: 10,
+    })
+  : null;
+
+if (pgPool) {
+  pgPool.on('error', (err) => {
+    console.error('Unexpected PostgreSQL pool error:', err.message);
+  });
+}
+
 function emptyAppDb() {
   return {
     users: {},
@@ -228,8 +250,11 @@ function emptyAppDb() {
 }
 
 let appDb = emptyAppDb();
+let quizzes = {};
+const byCode = {};
+const rt = {};
 
-function loadAppDb() {
+function loadAppDbFile() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     if (fs.existsSync(APP_DB_FILE)) {
@@ -249,7 +274,8 @@ function loadAppDb() {
 }
 
 let appDbSaveTimer = null;
-function saveAppDb() {
+function saveAppDbFile() {
+  if (pgPool) return;
   if (appDbSaveTimer) return;
   appDbSaveTimer = setTimeout(() => {
     appDbSaveTimer = null;
@@ -261,7 +287,8 @@ function saveAppDb() {
   }, 250);
 }
 
-function saveAppDbNow() {
+function saveAppDbFileNow() {
+  if (pgPool) return;
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const tmp = APP_DB_FILE + '.tmp';
@@ -271,6 +298,148 @@ function saveAppDbNow() {
     console.error('appDb saveNow failed:', e);
   }
 }
+
+async function pgUpsert(collection, docId, record) {
+  if (!pgPool) return;
+  await pgPool.query(
+    `INSERT INTO welearn_records (collection, doc_id, data, updated_at)
+     VALUES ($1, $2, $3::jsonb, $4)
+     ON CONFLICT (collection, doc_id)
+     DO UPDATE SET data = EXCLUDED.data, updated_at = EXCLUDED.updated_at`,
+    [collection, String(docId), JSON.stringify(record), Date.now()]
+  );
+}
+
+async function pgDelete(collection, docId) {
+  if (!pgPool) return;
+  await pgPool.query(
+    'DELETE FROM welearn_records WHERE collection = $1 AND doc_id = $2',
+    [collection, String(docId)]
+  );
+}
+
+async function persistRecord(collection, docId, record) {
+  appDb[collection][docId] = record;
+  if (pgPool) {
+    await pgUpsert(collection, docId, record);
+  } else {
+    saveAppDbFile();
+  }
+}
+
+async function removeRecord(collection, docId) {
+  delete appDb[collection][docId];
+  if (pgPool) {
+    await pgDelete(collection, docId);
+  } else {
+    saveAppDbFile();
+  }
+}
+
+function loadQuizzesFile() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(DATA_FILE)) quizzes = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) || {};
+  } catch (e) {
+    console.error('Could not load data file, starting empty:', e.message);
+    quizzes = {};
+  }
+  for (const q of Object.values(quizzes)) {
+    byCode[q.code] = q.id;
+    for (const p of Object.values(q.players || {})) p.online = 0;
+  }
+}
+
+let saveTimer = null;
+function save() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    if (pgPool) {
+      for (const q of Object.values(quizzes)) {
+        pgUpsert('liveQuizzesRuntime', q.id, q).catch((err) =>
+          console.error('pg live quiz save failed:', err.message)
+        );
+      }
+      return;
+    }
+    const tmp = DATA_FILE + '.tmp';
+    fs.writeFile(tmp, JSON.stringify(quizzes), (e) => {
+      if (e) return console.error('save failed', e);
+      fs.rename(tmp, DATA_FILE, (e2) => e2 && console.error('rename failed', e2));
+    });
+  }, 1000);
+}
+
+function saveNow() {
+  if (pgPool) {
+    for (const q of Object.values(quizzes)) {
+      pgUpsert('liveQuizzesRuntime', q.id, q).catch((err) =>
+        console.error('pg live quiz saveNow failed:', err.message)
+      );
+    }
+    return;
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(DATA_FILE, JSON.stringify(quizzes));
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+async function initStorage() {
+  if (pgPool) {
+    await pgPool.query(`
+      CREATE TABLE IF NOT EXISTS welearn_records (
+        collection TEXT NOT NULL,
+        doc_id TEXT NOT NULL,
+        data JSONB NOT NULL,
+        updated_at BIGINT NOT NULL,
+        PRIMARY KEY (collection, doc_id)
+      );
+    `);
+    const res = await pgPool.query('SELECT collection, doc_id, data FROM welearn_records');
+    appDb = emptyAppDb();
+    quizzes = {};
+    for (const row of res.rows) {
+      if (row.collection === 'liveQuizzesRuntime') {
+        const q = row.data;
+        if (q && q.id) {
+          quizzes[row.doc_id] = q;
+          if (q.code) byCode[q.code] = q.id;
+          for (const p of Object.values(q.players || {})) p.online = 0;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(appDb, row.collection)) {
+        appDb[row.collection][row.doc_id] = row.data;
+      }
+    }
+    console.log('Connected to PostgreSQL storage (welearn_records).');
+  } else {
+    loadAppDbFile();
+    loadQuizzesFile();
+    console.log('Using local JSON file storage in', DATA_DIR);
+  }
+}
+
+async function gracefulShutdown() {
+  saveNow();
+  saveAppDbFileNow();
+  if (pgPool) {
+    try {
+      await Promise.all(
+        Object.values(quizzes).map((q) => pgUpsert('liveQuizzesRuntime', q.id, q))
+      );
+      await pgPool.end();
+    } catch {
+      // ignore during shutdown
+    }
+  }
+  process.exit(0);
+}
+
+process.on('SIGINT', () => { void gracefulShutdown(); });
+process.on('SIGTERM', () => { void gracefulShutdown(); });
 
 function sanitizeUser(u) {
   if (!u) return null;
@@ -407,61 +576,7 @@ function requireAdmin(req, res, next) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Live Quiz Runtime Persistence (data/quizzes.json)                  */
-/* ------------------------------------------------------------------ */
-let quizzes = {};
-const byCode = {};
-const rt = {};
-
-function load() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (fs.existsSync(DATA_FILE)) quizzes = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) || {};
-  } catch (e) {
-    console.error('Could not load data file, starting empty:', e.message);
-    quizzes = {};
-  }
-  for (const q of Object.values(quizzes)) {
-    byCode[q.code] = q.id;
-    for (const p of Object.values(q.players || {})) p.online = 0;
-  }
-}
-
-let saveTimer = null;
-function save() {
-  if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    const tmp = DATA_FILE + '.tmp';
-    fs.writeFile(tmp, JSON.stringify(quizzes), (e) => {
-      if (e) return console.error('save failed', e);
-      fs.rename(tmp, DATA_FILE, (e2) => e2 && console.error('rename failed', e2));
-    });
-  }, 1000);
-}
-
-function saveNow() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(DATA_FILE, JSON.stringify(quizzes));
-  } catch (e) {
-    console.error(e);
-  }
-}
-
-process.on('SIGINT', () => {
-  saveNow();
-  saveAppDbNow();
-  process.exit(0);
-});
-process.on('SIGTERM', () => {
-  saveNow();
-  saveAppDbNow();
-  process.exit(0);
-});
-
-/* ------------------------------------------------------------------ */
-/* Helpers                                                            */
+/* Live Game Helpers                                                  */
 /* ------------------------------------------------------------------ */
 const rid = (n) => crypto.randomBytes(n).toString('hex');
 const clampInt = (v, lo, hi, def) => {
@@ -696,9 +811,6 @@ function broadcastState(quiz, withPersonal) {
   hostDirty(quiz, 50);
 }
 
-/* ------------------------------------------------------------------ */
-/* Live Game Engine                                                   */
-/* ------------------------------------------------------------------ */
 function schedule(quiz, ms, fn) {
   const r = R(quiz);
   clearTimeout(r.timer);
@@ -826,7 +938,7 @@ app.get('/api/auth/me', (req, res) => {
   });
 });
 
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', async (req, res) => {
   try {
     const b = req.body || {};
     const email = String(b.email || '').trim().toLowerCase();
@@ -867,8 +979,8 @@ app.post('/api/auth/register', (req, res) => {
       createdAt: now,
       updatedAt: now,
     };
-    appDb.users[uid] = user;
-    saveAppDbNow();
+    await persistRecord('users', uid, user);
+    saveAppDbFileNow();
     emitDbChanged(['publicProfiles', 'users']);
 
     const token = signSessionToken(user);
@@ -879,31 +991,34 @@ app.post('/api/auth/register', (req, res) => {
   }
 });
 
-app.post('/api/auth/login', (req, res) => {
-  const b = req.body || {};
-  const email = String(b.email || '').trim().toLowerCase();
-  if (!isAllowedAspiraEmail(email)) {
-    return res.status(403).json({ error: DOMAIN_ERROR_MSG });
-  }
-  const password = String(b.password || '');
-  const user = Object.values(appDb.users).find((u) => u.email.toLowerCase() === email);
-  if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
-    return res.status(401).json({ error: 'Invalid email or password.' });
-  }
-  if (user.disabled) {
-    return res.status(403).json({ error: 'Your account has been disabled by an administrator.' });
-  }
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const email = String(b.email || '').trim().toLowerCase();
+    if (!isAllowedAspiraEmail(email)) {
+      return res.status(403).json({ error: DOMAIN_ERROR_MSG });
+    }
+    const password = String(b.password || '');
+    const user = Object.values(appDb.users).find((u) => u.email.toLowerCase() === email);
+    if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    if (user.disabled) {
+      return res.status(403).json({ error: 'Your account has been disabled by an administrator.' });
+    }
 
-  // Ensure bootstrapped admins always hold admin role
-  if (BOOTSTRAPPED_ADMIN_EMAILS.includes(email) && user.role !== 'admin') {
-    user.role = 'admin';
-    user.updatedAt = Date.now();
-    saveAppDb();
-  }
+    if (BOOTSTRAPPED_ADMIN_EMAILS.includes(email) && user.role !== 'admin') {
+      user.role = 'admin';
+      user.updatedAt = Date.now();
+      await persistRecord('users', user.uid, user);
+    }
 
-  const token = signSessionToken(user);
-  setSessionCookie(res, req, token);
-  return res.json({ user: sanitizeUser(user), token });
+    const token = signSessionToken(user);
+    setSessionCookie(res, req, token);
+    return res.json({ user: sanitizeUser(user), token });
+  } catch (e) {
+    return res.status(500).json({ error: e.message || 'Sign in failed.' });
+  }
 });
 
 app.post('/api/auth/logout', (req, res) => {
@@ -911,36 +1026,45 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-app.patch('/api/auth/profile', requireAuth, (req, res) => {
-  const b = req.body || {};
-  const cleanName = String(b.displayName || '').trim().slice(0, 80);
-  if (!cleanName) return res.status(400).json({ error: 'Display name cannot be empty.' });
-  const user = req.user;
-  user.displayName = cleanName;
-  if (b.avatar !== undefined) user.avatar = cleanAvatar(b.avatar);
-  if (b.department !== undefined) user.department = String(b.department || '').trim().slice(0, 80);
-  user.updatedAt = Date.now();
-  saveAppDb();
-  emitDbChanged(['publicProfiles']);
-  res.json({ user: sanitizeUser(user) });
+app.patch('/api/auth/profile', requireAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const cleanName = String(b.displayName || '').trim().slice(0, 80);
+    if (!cleanName) return res.status(400).json({ error: 'Display name cannot be empty.' });
+    const user = req.user;
+    user.displayName = cleanName;
+    if (b.avatar !== undefined) user.avatar = cleanAvatar(b.avatar);
+    if (b.department !== undefined) user.department = String(b.department || '').trim().slice(0, 80);
+    user.updatedAt = Date.now();
+    await persistRecord('users', user.uid, user);
+    emitDbChanged(['publicProfiles']);
+    res.json({ user: sanitizeUser(user) });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Could not update profile.' });
+  }
 });
 
-app.post('/api/auth/change-password', requireAuth, (req, res) => {
-  const b = req.body || {};
-  const currentPassword = String(b.currentPassword || '');
-  const newPassword = String(b.newPassword || '');
-  if (!verifyPassword(currentPassword, req.user.passwordSalt, req.user.passwordHash)) {
-    return res.status(400).json({ error: 'Current password is incorrect.' });
+app.post('/api/auth/change-password', requireAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const currentPassword = String(b.currentPassword || '');
+    const newPassword = String(b.newPassword || '');
+    if (!verifyPassword(currentPassword, req.user.passwordSalt, req.user.passwordHash)) {
+      return res.status(400).json({ error: 'Current password is incorrect.' });
+    }
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+    }
+    const { salt, hash } = hashPassword(newPassword);
+    req.user.passwordSalt = salt;
+    req.user.passwordHash = hash;
+    req.user.updatedAt = Date.now();
+    await persistRecord('users', req.user.uid, req.user);
+    saveAppDbFileNow();
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Could not change password.' });
   }
-  if (newPassword.length < 6 || newPassword.length > 128) {
-    return res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
-  }
-  const { salt, hash } = hashPassword(newPassword);
-  req.user.passwordSalt = salt;
-  req.user.passwordHash = hash;
-  req.user.updatedAt = Date.now();
-  saveAppDbNow();
-  res.json({ ok: true });
 });
 
 /* ------------------------------------------------------------------ */
@@ -954,51 +1078,62 @@ app.get('/api/data/courses', requireAuth, (req, res) => {
   res.json({ items: list });
 });
 
-app.post('/api/data/courses', requireAdmin, (req, res) => {
-  const b = req.body || {};
-  const title = String(b.title || '').trim().slice(0, 150);
-  if (!title) return res.status(400).json({ error: 'Course title is required.' });
-  const id = makeDbId('course');
-  const now = Date.now();
-  appDb.courses[id] = {
-    id,
-    title,
-    description: String(b.description || '').trim().slice(0, 1000),
-    category: String(b.category || '').trim().slice(0, 80) || 'General',
-    published: Boolean(b.published),
-    orderIndex: clampInt(b.orderIndex, 0, 10000, 1),
-    createdBy: req.user.uid,
-    createdAt: now,
-    updatedAt: now,
-  };
-  saveAppDb();
-  emitDbChanged(['courses']);
-  res.json({ id, item: appDb.courses[id] });
+app.post('/api/data/courses', requireAdmin, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const title = String(b.title || '').trim().slice(0, 150);
+    if (!title) return res.status(400).json({ error: 'Course title is required.' });
+    const id = makeDbId('course');
+    const now = Date.now();
+    const record = {
+      id,
+      title,
+      description: String(b.description || '').trim().slice(0, 1000),
+      category: String(b.category || '').trim().slice(0, 80) || 'General',
+      published: Boolean(b.published),
+      orderIndex: clampInt(b.orderIndex, 0, 10000, 1),
+      createdBy: req.user.uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await persistRecord('courses', id, record);
+    emitDbChanged(['courses']);
+    res.json({ id, item: record });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to create course.' });
+  }
 });
 
-app.put('/api/data/courses/:id', requireAdmin, (req, res) => {
-  const course = appDb.courses[req.params.id];
-  if (!course) return res.status(404).json({ error: 'Course not found.' });
-  const b = req.body || {};
-  const title = String(b.title || '').trim().slice(0, 150);
-  if (!title) return res.status(400).json({ error: 'Course title is required.' });
-  course.title = title;
-  course.description = String(b.description || '').trim().slice(0, 1000);
-  course.category = String(b.category || '').trim().slice(0, 80) || 'General';
-  course.published = Boolean(b.published);
-  course.orderIndex = clampInt(b.orderIndex, 0, 10000, course.orderIndex);
-  course.updatedAt = Date.now();
-  saveAppDb();
-  emitDbChanged(['courses']);
-  res.json({ item: course });
+app.put('/api/data/courses/:id', requireAdmin, async (req, res) => {
+  try {
+    const course = appDb.courses[req.params.id];
+    if (!course) return res.status(404).json({ error: 'Course not found.' });
+    const b = req.body || {};
+    const title = String(b.title || '').trim().slice(0, 150);
+    if (!title) return res.status(400).json({ error: 'Course title is required.' });
+    course.title = title;
+    course.description = String(b.description || '').trim().slice(0, 1000);
+    course.category = String(b.category || '').trim().slice(0, 80) || 'General';
+    course.published = Boolean(b.published);
+    course.orderIndex = clampInt(b.orderIndex, 0, 10000, course.orderIndex);
+    course.updatedAt = Date.now();
+    await persistRecord('courses', course.id, course);
+    emitDbChanged(['courses']);
+    res.json({ item: course });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to update course.' });
+  }
 });
 
-app.delete('/api/data/courses/:id', requireAdmin, (req, res) => {
-  if (!appDb.courses[req.params.id]) return res.status(404).json({ error: 'Course not found.' });
-  delete appDb.courses[req.params.id];
-  saveAppDb();
-  emitDbChanged(['courses']);
-  res.json({ ok: true });
+app.delete('/api/data/courses/:id', requireAdmin, async (req, res) => {
+  try {
+    if (!appDb.courses[req.params.id]) return res.status(404).json({ error: 'Course not found.' });
+    await removeRecord('courses', req.params.id);
+    emitDbChanged(['courses']);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to delete course.' });
+  }
 });
 
 app.get('/api/data/videos', requireAuth, (req, res) => {
@@ -1009,71 +1144,82 @@ app.get('/api/data/videos', requireAuth, (req, res) => {
   res.json({ items: list });
 });
 
-app.post('/api/data/videos', requireAdmin, (req, res) => {
-  const b = req.body || {};
-  const courseId = String(b.courseId || '').trim();
-  if (!appDb.courses[courseId]) return res.status(400).json({ error: 'Parent course not found.' });
-  const title = String(b.title || '').trim().slice(0, 150);
-  const videoUrl = String(b.videoUrl || '').trim().slice(0, 500);
-  if (!title || !isSafeHttpUrl(videoUrl)) {
-    return res.status(400).json({ error: 'Valid lesson title and http/https video URL are required.' });
+app.post('/api/data/videos', requireAdmin, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const courseId = String(b.courseId || '').trim();
+    if (!appDb.courses[courseId]) return res.status(400).json({ error: 'Parent course not found.' });
+    const title = String(b.title || '').trim().slice(0, 150);
+    const videoUrl = String(b.videoUrl || '').trim().slice(0, 500);
+    if (!title || !isSafeHttpUrl(videoUrl)) {
+      return res.status(400).json({ error: 'Valid lesson title and http/https video URL are required.' });
+    }
+    const id = makeDbId('video');
+    const now = Date.now();
+    const record = {
+      id,
+      courseId,
+      title,
+      description: String(b.description || '').trim().slice(0, 1000),
+      videoUrl,
+      durationLabel: String(b.durationLabel || '').trim().slice(0, 30),
+      orderIndex: clampInt(b.orderIndex, 0, 10000, 1),
+      published: Boolean(b.published),
+      quizId: '',
+      createdBy: req.user.uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await persistRecord('videos', id, record);
+    emitDbChanged(['videos']);
+    res.json({ id, item: record });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to add video.' });
   }
-  const id = makeDbId('video');
-  const now = Date.now();
-  appDb.videos[id] = {
-    id,
-    courseId,
-    title,
-    description: String(b.description || '').trim().slice(0, 1000),
-    videoUrl,
-    durationLabel: String(b.durationLabel || '').trim().slice(0, 30),
-    orderIndex: clampInt(b.orderIndex, 0, 10000, 1),
-    published: Boolean(b.published),
-    quizId: '',
-    createdBy: req.user.uid,
-    createdAt: now,
-    updatedAt: now,
-  };
-  saveAppDb();
-  emitDbChanged(['videos']);
-  res.json({ id, item: appDb.videos[id] });
 });
 
-app.put('/api/data/videos/:id', requireAdmin, (req, res) => {
-  const video = appDb.videos[req.params.id];
-  if (!video) return res.status(404).json({ error: 'Video not found.' });
-  const b = req.body || {};
-  if (b.courseId !== undefined) {
-    if (!appDb.courses[b.courseId]) return res.status(400).json({ error: 'Parent course not found.' });
-    video.courseId = b.courseId;
+app.put('/api/data/videos/:id', requireAdmin, async (req, res) => {
+  try {
+    const video = appDb.videos[req.params.id];
+    if (!video) return res.status(404).json({ error: 'Video not found.' });
+    const b = req.body || {};
+    if (b.courseId !== undefined) {
+      if (!appDb.courses[b.courseId]) return res.status(400).json({ error: 'Parent course not found.' });
+      video.courseId = b.courseId;
+    }
+    if (b.title !== undefined) {
+      const title = String(b.title).trim().slice(0, 150);
+      if (!title) return res.status(400).json({ error: 'Lesson title cannot be empty.' });
+      video.title = title;
+    }
+    if (b.description !== undefined) video.description = String(b.description).trim().slice(0, 1000);
+    if (b.videoUrl !== undefined) {
+      const url = String(b.videoUrl).trim().slice(0, 500);
+      if (!isSafeHttpUrl(url)) return res.status(400).json({ error: 'Invalid video URL.' });
+      video.videoUrl = url;
+    }
+    if (b.durationLabel !== undefined) video.durationLabel = String(b.durationLabel).trim().slice(0, 30);
+    if (b.orderIndex !== undefined) video.orderIndex = clampInt(b.orderIndex, 0, 10000, video.orderIndex);
+    if (b.published !== undefined) video.published = Boolean(b.published);
+    if (b.quizId !== undefined) video.quizId = String(b.quizId).slice(0, 128);
+    video.updatedAt = Date.now();
+    await persistRecord('videos', video.id, video);
+    emitDbChanged(['videos']);
+    res.json({ item: video });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to update video.' });
   }
-  if (b.title !== undefined) {
-    const title = String(b.title).trim().slice(0, 150);
-    if (!title) return res.status(400).json({ error: 'Lesson title cannot be empty.' });
-    video.title = title;
-  }
-  if (b.description !== undefined) video.description = String(b.description).trim().slice(0, 1000);
-  if (b.videoUrl !== undefined) {
-    const url = String(b.videoUrl).trim().slice(0, 500);
-    if (!isSafeHttpUrl(url)) return res.status(400).json({ error: 'Invalid video URL.' });
-    video.videoUrl = url;
-  }
-  if (b.durationLabel !== undefined) video.durationLabel = String(b.durationLabel).trim().slice(0, 30);
-  if (b.orderIndex !== undefined) video.orderIndex = clampInt(b.orderIndex, 0, 10000, video.orderIndex);
-  if (b.published !== undefined) video.published = Boolean(b.published);
-  if (b.quizId !== undefined) video.quizId = String(b.quizId).slice(0, 128);
-  video.updatedAt = Date.now();
-  saveAppDb();
-  emitDbChanged(['videos']);
-  res.json({ item: video });
 });
 
-app.delete('/api/data/videos/:id', requireAdmin, (req, res) => {
-  if (!appDb.videos[req.params.id]) return res.status(404).json({ error: 'Video not found.' });
-  delete appDb.videos[req.params.id];
-  saveAppDb();
-  emitDbChanged(['videos']);
-  res.json({ ok: true });
+app.delete('/api/data/videos/:id', requireAdmin, async (req, res) => {
+  try {
+    if (!appDb.videos[req.params.id]) return res.status(404).json({ error: 'Video not found.' });
+    await removeRecord('videos', req.params.id);
+    emitDbChanged(['videos']);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to delete video.' });
+  }
 });
 
 app.get('/api/data/video-quizzes', requireAuth, (req, res) => {
@@ -1082,7 +1228,7 @@ app.get('/api/data/video-quizzes', requireAuth, (req, res) => {
   res.json({ items: list });
 });
 
-app.post('/api/data/video-quizzes', requireAdmin, (req, res) => {
+app.post('/api/data/video-quizzes', requireAdmin, async (req, res) => {
   try {
     const b = req.body || {};
     const videoId = String(b.videoId || '').trim();
@@ -1106,8 +1252,9 @@ app.post('/api/data/video-quizzes', requireAdmin, (req, res) => {
       qz.published = b.published === undefined ? qz.published : Boolean(b.published);
       qz.questions = questions;
       qz.updatedAt = now;
+      await persistRecord('videoQuizzes', quizId, qz);
     } else {
-      appDb.videoQuizzes[quizId] = {
+      const qz = {
         id: quizId,
         courseId: video.courseId,
         videoId: video.id,
@@ -1122,8 +1269,11 @@ app.post('/api/data/video-quizzes', requireAdmin, (req, res) => {
       };
       video.quizId = quizId;
       video.updatedAt = now;
+      await Promise.all([
+        persistRecord('videoQuizzes', quizId, qz),
+        persistRecord('videos', video.id, video),
+      ]);
     }
-    saveAppDb();
     emitDbChanged(['videoQuizzes', 'videos']);
     res.json({ id: quizId, item: appDb.videoQuizzes[quizId] });
   } catch (e) {
@@ -1141,39 +1291,43 @@ app.get('/api/data/progress', requireAuth, (req, res) => {
   res.json({ map });
 });
 
-app.post('/api/data/progress', requireAuth, (req, res) => {
-  const b = req.body || {};
-  const videoId = String(b.videoId || '').trim();
-  const video = appDb.videos[videoId];
-  if (!video) return res.status(404).json({ error: 'Video not found.' });
-  const progressId = `${req.user.uid}_${videoId}`;
-  const prev = appDb.videoProgress[progressId];
+app.post('/api/data/progress', requireAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const videoId = String(b.videoId || '').trim();
+    const video = appDb.videos[videoId];
+    if (!video) return res.status(404).json({ error: 'Video not found.' });
+    const progressId = `${req.user.uid}_${videoId}`;
+    const prev = appDb.videoProgress[progressId];
 
-  const watchedSeconds = Math.max(
-    prev ? Number(prev.watchedSeconds || 0) : 0,
-    clampInt(b.watchedSeconds, 0, 86400, 0)
-  );
-  const durationSeconds = clampInt(b.durationSeconds, 0, 86400, prev ? prev.durationSeconds : 0);
-  const percentWatched = Math.min(
-    100,
-    Math.max(prev ? Number(prev.percentWatched || 0) : 0, clampInt(b.percentWatched, 0, 100, 0))
-  );
-  const completed = Boolean(prev && prev.completed) || Boolean(b.completed);
+    const watchedSeconds = Math.max(
+      prev ? Number(prev.watchedSeconds || 0) : 0,
+      clampInt(b.watchedSeconds, 0, 86400, 0)
+    );
+    const durationSeconds = clampInt(b.durationSeconds, 0, 86400, prev ? prev.durationSeconds : 0);
+    const percentWatched = Math.min(
+      100,
+      Math.max(prev ? Number(prev.percentWatched || 0) : 0, clampInt(b.percentWatched, 0, 100, 0))
+    );
+    const completed = Boolean(prev && prev.completed) || Boolean(b.completed);
 
-  appDb.videoProgress[progressId] = {
-    id: progressId,
-    userId: req.user.uid,
-    courseId: video.courseId,
-    videoId,
-    watchedSeconds,
-    durationSeconds,
-    percentWatched,
-    completed,
-    updatedAt: Date.now(),
-  };
-  saveAppDb();
-  emitDbChanged(['videoProgress']);
-  res.json({ item: appDb.videoProgress[progressId] });
+    const record = {
+      id: progressId,
+      userId: req.user.uid,
+      courseId: video.courseId,
+      videoId,
+      watchedSeconds,
+      durationSeconds,
+      percentWatched,
+      completed,
+      updatedAt: Date.now(),
+    };
+    await persistRecord('videoProgress', progressId, record);
+    emitDbChanged(['videoProgress']);
+    res.json({ item: record });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to save video progress.' });
+  }
 });
 
 app.get('/api/data/attempts', requireAuth, (req, res) => {
@@ -1186,87 +1340,93 @@ app.get('/api/data/attempts', requireAuth, (req, res) => {
   res.json({ map });
 });
 
-app.post('/api/data/quiz-attempts', requireAuth, (req, res) => {
-  const b = req.body || {};
-  const quizId = String(b.quizId || '').trim();
-  const quiz = appDb.videoQuizzes[quizId];
-  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+app.post('/api/data/quiz-attempts', requireAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const quizId = String(b.quizId || '').trim();
+    const quiz = appDb.videoQuizzes[quizId];
+    if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
 
-  const progress = appDb.videoProgress[`${req.user.uid}_${quiz.videoId}`];
-  if (!progress || !progress.completed) {
-    return res.status(403).json({ error: 'Watch at least 90% of the lesson video before submitting this quiz.' });
-  }
-
-  const attemptId = `${req.user.uid}_${quiz.id}`;
-  if (appDb.quizAttempts[attemptId]) {
-    return res.status(409).json({ error: 'You have already completed this quiz.' });
-  }
-
-  const choicesObj = b.choices && typeof b.choices === 'object' ? b.choices : {};
-  const answers = quiz.questions.map((q, idx) => {
-    const choice = parseInt(choicesObj[idx], 10);
-    if (!(choice >= 0 && choice < q.options.length)) {
-      throw new Error(`Please answer question ${idx + 1}.`);
+    const progress = appDb.videoProgress[`${req.user.uid}_${quiz.videoId}`];
+    if (!progress || !progress.completed) {
+      return res.status(403).json({ error: 'Watch at least 90% of the lesson video before submitting this quiz.' });
     }
-    const ok = choice === q.answer;
-    const pts = ok ? quiz.pointsPerQuestion : 0;
-    return {
-      qIndex: idx,
-      choice,
-      correctIndex: q.answer,
-      ok,
-      pts,
+
+    const attemptId = `${req.user.uid}_${quiz.id}`;
+    if (appDb.quizAttempts[attemptId]) {
+      return res.status(409).json({ error: 'You have already completed this quiz.' });
+    }
+
+    const choicesObj = b.choices && typeof b.choices === 'object' ? b.choices : {};
+    const answers = quiz.questions.map((q, idx) => {
+      const choice = parseInt(choicesObj[idx], 10);
+      if (!(choice >= 0 && choice < q.options.length)) {
+        throw new Error(`Please answer question ${idx + 1}.`);
+      }
+      const ok = choice === q.answer;
+      const pts = ok ? quiz.pointsPerQuestion : 0;
+      return {
+        qIndex: idx,
+        choice,
+        correctIndex: q.answer,
+        ok,
+        pts,
+      };
+    });
+
+    const correctCount = answers.filter((a) => a.ok).length;
+    const score = answers.reduce((s, a) => s + a.pts, 0);
+    const maxScore = Math.max(1, quiz.questions.length * quiz.pointsPerQuestion);
+    const pct = Math.round((score / maxScore) * 100);
+    const passed = pct >= quiz.passPercent;
+    const period = getCurrentPeriodIST();
+    const now = Date.now();
+
+    const attempt = {
+      id: attemptId,
+      userId: req.user.uid,
+      quizId: quiz.id,
+      videoId: quiz.videoId,
+      courseId: quiz.courseId,
+      quizTitle: quiz.title.slice(0, 160),
+      score,
+      maxScore,
+      correctCount,
+      totalQuestions: quiz.questions.length,
+      passed,
+      answers,
+      quarterKey: period.quarterKey,
+      fyKey: period.fyKey,
+      submittedAt: now,
     };
-  });
 
-  const correctCount = answers.filter((a) => a.ok).length;
-  const score = answers.reduce((s, a) => s + a.pts, 0);
-  const maxScore = Math.max(1, quiz.questions.length * quiz.pointsPerQuestion);
-  const pct = Math.round((score / maxScore) * 100);
-  const passed = pct >= quiz.passPercent;
-  const period = getCurrentPeriodIST();
-  const now = Date.now();
+    const scoreEntryId = `vq_${req.user.uid}_${quiz.id}`;
+    const scoreEntry = {
+      id: scoreEntryId,
+      userId: req.user.uid,
+      displayName: req.user.displayName.slice(0, 80),
+      avatar: req.user.avatar.slice(0, 16),
+      sourceType: 'video_quiz',
+      sourceId: quiz.id,
+      sourceTitle: quiz.title.slice(0, 160),
+      points: score,
+      correctCount,
+      totalQuestions: quiz.questions.length,
+      quarterKey: period.quarterKey,
+      fyKey: period.fyKey,
+      awardedAt: now,
+    };
 
-  const attempt = {
-    id: attemptId,
-    userId: req.user.uid,
-    quizId: quiz.id,
-    videoId: quiz.videoId,
-    courseId: quiz.courseId,
-    quizTitle: quiz.title.slice(0, 160),
-    score,
-    maxScore,
-    correctCount,
-    totalQuestions: quiz.questions.length,
-    passed,
-    answers,
-    quarterKey: period.quarterKey,
-    fyKey: period.fyKey,
-    submittedAt: now,
-  };
-
-  const scoreEntryId = `vq_${req.user.uid}_${quiz.id}`;
-  const scoreEntry = {
-    id: scoreEntryId,
-    userId: req.user.uid,
-    displayName: req.user.displayName.slice(0, 80),
-    avatar: req.user.avatar.slice(0, 16),
-    sourceType: 'video_quiz',
-    sourceId: quiz.id,
-    sourceTitle: quiz.title.slice(0, 160),
-    points: score,
-    correctCount,
-    totalQuestions: quiz.questions.length,
-    quarterKey: period.quarterKey,
-    fyKey: period.fyKey,
-    awardedAt: now,
-  };
-
-  appDb.quizAttempts[attemptId] = attempt;
-  appDb.scoreEntries[scoreEntryId] = scoreEntry;
-  saveAppDbNow();
-  emitDbChanged(['quizAttempts', 'scoreEntries']);
-  res.json({ attempt, scoreEntry });
+    await Promise.all([
+      persistRecord('quizAttempts', attemptId, attempt),
+      persistRecord('scoreEntries', scoreEntryId, scoreEntry),
+    ]);
+    saveAppDbFileNow();
+    emitDbChanged(['quizAttempts', 'scoreEntries']);
+    res.json({ attempt, scoreEntry });
+  } catch (e) {
+    res.status(400).json({ error: e.message || 'Failed to submit quiz.' });
+  }
 });
 
 app.get('/api/data/scores', requireAuth, (req, res) => {
@@ -1275,34 +1435,37 @@ app.get('/api/data/scores', requireAuth, (req, res) => {
   res.json({ items });
 });
 
-app.post('/api/data/live-scores', requireAuth, (req, res) => {
-  const b = req.body || {};
-  const safeRun = String(b.runId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96);
-  if (!safeRun) return res.status(400).json({ error: 'Invalid runId.' });
-  const entryId = `lq_${safeRun}_${req.user.uid}`.slice(0, 128);
-  if (appDb.scoreEntries[entryId]) {
-    return res.json({ item: appDb.scoreEntries[entryId] });
+app.post('/api/data/live-scores', requireAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const safeRun = String(b.runId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96);
+    if (!safeRun) return res.status(400).json({ error: 'Invalid runId.' });
+    const entryId = `lq_${safeRun}_${req.user.uid}`.slice(0, 128);
+    if (appDb.scoreEntries[entryId]) {
+      return res.json({ item: appDb.scoreEntries[entryId] });
+    }
+    const period = getCurrentPeriodIST();
+    const entry = {
+      id: entryId,
+      userId: req.user.uid,
+      displayName: req.user.displayName.slice(0, 80),
+      avatar: req.user.avatar.slice(0, 16),
+      sourceType: 'live_quiz',
+      sourceId: safeRun,
+      sourceTitle: String(b.quizTitle || 'Live Quiz').trim().slice(0, 160),
+      points: clampInt(b.score, 0, 200000, 0),
+      correctCount: clampInt(b.correctCount, 0, 500, 0),
+      totalQuestions: clampInt(b.totalQuestions, 1, 500, 1),
+      quarterKey: period.quarterKey,
+      fyKey: period.fyKey,
+      awardedAt: Date.now(),
+    };
+    await persistRecord('scoreEntries', entryId, entry);
+    emitDbChanged(['scoreEntries']);
+    res.json({ item: entry });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to record live score.' });
   }
-  const period = getCurrentPeriodIST();
-  const entry = {
-    id: entryId,
-    userId: req.user.uid,
-    displayName: req.user.displayName.slice(0, 80),
-    avatar: req.user.avatar.slice(0, 16),
-    sourceType: 'live_quiz',
-    sourceId: safeRun,
-    sourceTitle: String(b.quizTitle || 'Live Quiz').trim().slice(0, 160),
-    points: clampInt(b.score, 0, 200000, 0),
-    correctCount: clampInt(b.correctCount, 0, 500, 0),
-    totalQuestions: clampInt(b.totalQuestions, 1, 500, 1),
-    quarterKey: period.quarterKey,
-    fyKey: period.fyKey,
-    awardedAt: Date.now(),
-  };
-  appDb.scoreEntries[entryId] = entry;
-  saveAppDb();
-  emitDbChanged(['scoreEntries']);
-  res.json({ item: entry });
 });
 
 app.get('/api/data/live-quizzes', requireAuth, (req, res) => {
@@ -1316,7 +1479,7 @@ app.get('/api/data/live-quizzes', requireAuth, (req, res) => {
   res.json({ items });
 });
 
-app.post('/api/data/live-quizzes', requireHost, (req, res) => {
+app.post('/api/data/live-quizzes', requireHost, async (req, res) => {
   try {
     const b = req.body || {};
     const title = String(b.title || '').trim().slice(0, 150);
@@ -1342,8 +1505,9 @@ app.post('/api/data/live-quizzes', requireHost, (req, res) => {
       if (['draft', 'lobby', 'running', 'ended'].includes(b.status)) existing.status = b.status;
       existing.questions = questions;
       existing.updatedAt = now;
+      await persistRecord('liveQuizzes', id, existing);
     } else {
-      appDb.liveQuizzes[id] = {
+      const record = {
         id,
         title,
         defaultTime: clampInt(b.defaultTime, 5, 600, 20),
@@ -1360,8 +1524,8 @@ app.post('/api/data/live-quizzes', requireHost, (req, res) => {
         createdAt: now,
         updatedAt: now,
       };
+      await persistRecord('liveQuizzes', id, record);
     }
-    saveAppDb();
     emitDbChanged(['liveQuizzes']);
     res.json({ id, item: appDb.liveQuizzes[id] });
   } catch (e) {
@@ -1369,32 +1533,39 @@ app.post('/api/data/live-quizzes', requireHost, (req, res) => {
   }
 });
 
-app.patch('/api/data/live-quizzes/:id/session', requireHost, (req, res) => {
-  const lq = appDb.liveQuizzes[req.params.id];
-  if (!lq) return res.status(404).json({ error: 'Live quiz not found.' });
-  if (req.user.role !== 'admin' && lq.createdBy !== req.user.uid) {
-    return res.status(403).json({ error: 'Not authorized to update this live quiz.' });
+app.patch('/api/data/live-quizzes/:id/session', requireHost, async (req, res) => {
+  try {
+    const lq = appDb.liveQuizzes[req.params.id];
+    if (!lq) return res.status(404).json({ error: 'Live quiz not found.' });
+    if (req.user.role !== 'admin' && lq.createdBy !== req.user.uid) {
+      return res.status(403).json({ error: 'Not authorized to update this live quiz.' });
+    }
+    const b = req.body || {};
+    if (b.activeCode !== undefined) lq.activeCode = String(b.activeCode).slice(0, 12);
+    if (b.activeServerId !== undefined) lq.activeServerId = String(b.activeServerId).slice(0, 64);
+    if (['draft', 'lobby', 'running', 'ended'].includes(b.status)) lq.status = b.status;
+    lq.updatedAt = Date.now();
+    await persistRecord('liveQuizzes', lq.id, lq);
+    emitDbChanged(['liveQuizzes']);
+    res.json({ item: lq });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to update live quiz session.' });
   }
-  const b = req.body || {};
-  if (b.activeCode !== undefined) lq.activeCode = String(b.activeCode).slice(0, 12);
-  if (b.activeServerId !== undefined) lq.activeServerId = String(b.activeServerId).slice(0, 64);
-  if (['draft', 'lobby', 'running', 'ended'].includes(b.status)) lq.status = b.status;
-  lq.updatedAt = Date.now();
-  saveAppDb();
-  emitDbChanged(['liveQuizzes']);
-  res.json({ item: lq });
 });
 
-app.delete('/api/data/live-quizzes/:id', requireHost, (req, res) => {
-  const lq = appDb.liveQuizzes[req.params.id];
-  if (!lq) return res.status(404).json({ error: 'Live quiz not found.' });
-  if (req.user.role !== 'admin' && lq.createdBy !== req.user.uid) {
-    return res.status(403).json({ error: 'Not authorized to delete this live quiz.' });
+app.delete('/api/data/live-quizzes/:id', requireHost, async (req, res) => {
+  try {
+    const lq = appDb.liveQuizzes[req.params.id];
+    if (!lq) return res.status(404).json({ error: 'Live quiz not found.' });
+    if (req.user.role !== 'admin' && lq.createdBy !== req.user.uid) {
+      return res.status(403).json({ error: 'Not authorized to delete this live quiz.' });
+    }
+    await removeRecord('liveQuizzes', req.params.id);
+    emitDbChanged(['liveQuizzes']);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to delete live quiz.' });
   }
-  delete appDb.liveQuizzes[req.params.id];
-  saveAppDb();
-  emitDbChanged(['liveQuizzes']);
-  res.json({ ok: true });
 });
 
 app.get('/api/data/live-runs', requireAuth, (req, res) => {
@@ -1402,63 +1573,71 @@ app.get('/api/data/live-runs', requireAuth, (req, res) => {
   res.json({ items });
 });
 
-app.post('/api/data/live-runs', requireHost, (req, res) => {
-  const b = req.body || {};
-  const safeRunId = String(b.runId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  if (!safeRunId) return res.status(400).json({ error: 'Invalid runId.' });
-  const period = getCurrentPeriodIST();
-  const standings = Array.isArray(b.standings) ? b.standings.slice(0, 500) : [];
-  const totalQuestions = clampInt(b.totalQuestions, 1, 500, 1);
-  const title = String(b.title || 'Live Quiz').trim().slice(0, 150);
+app.post('/api/data/live-runs', requireHost, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const safeRunId = String(b.runId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    if (!safeRunId) return res.status(400).json({ error: 'Invalid runId.' });
+    const period = getCurrentPeriodIST();
+    const standings = Array.isArray(b.standings) ? b.standings.slice(0, 500) : [];
+    const totalQuestions = clampInt(b.totalQuestions, 1, 500, 1);
+    const title = String(b.title || 'Live Quiz').trim().slice(0, 150);
+    const writes = [];
 
-  if (!appDb.liveQuizRuns[safeRunId]) {
-    appDb.liveQuizRuns[safeRunId] = {
-      id: safeRunId,
-      liveQuizId: String(b.liveQuizId || '').slice(0, 128),
-      code: String(b.code || '').slice(0, 12),
-      title,
-      countsTowardLeaderboard: Boolean(b.countsTowardLeaderboard),
-      quarterKey: period.quarterKey,
-      fyKey: period.fyKey,
-      hostUid: req.user.uid,
-      playerCount: standings.length,
-      standings,
-      endedAt: Date.now(),
-    };
-  }
+    if (!appDb.liveQuizRuns[safeRunId]) {
+      const runRecord = {
+        id: safeRunId,
+        liveQuizId: String(b.liveQuizId || '').slice(0, 128),
+        code: String(b.code || '').slice(0, 12),
+        title,
+        countsTowardLeaderboard: Boolean(b.countsTowardLeaderboard),
+        quarterKey: period.quarterKey,
+        fyKey: period.fyKey,
+        hostUid: req.user.uid,
+        playerCount: standings.length,
+        standings,
+        endedAt: Date.now(),
+      };
+      writes.push(persistRecord('liveQuizRuns', safeRunId, runRecord));
+    }
 
-  if (b.countsTowardLeaderboard) {
-    for (const s of standings) {
-      if (!s || !s.uid || Number(s.answered || 0) <= 0) continue;
-      const entryId = `lq_${safeRunId}_${s.uid}`.slice(0, 128);
-      if (!appDb.scoreEntries[entryId]) {
-        appDb.scoreEntries[entryId] = {
-          id: entryId,
-          userId: String(s.uid),
-          displayName: String(s.name || 'Player').slice(0, 80),
-          avatar: cleanAvatar(s.avatar),
-          sourceType: 'live_quiz',
-          sourceId: safeRunId,
-          sourceTitle: title.slice(0, 160),
-          points: clampInt(s.score, 0, 200000, 0),
-          correctCount: clampInt(s.correct, 0, 500, 0),
-          totalQuestions,
-          quarterKey: period.quarterKey,
-          fyKey: period.fyKey,
-          awardedAt: Date.now(),
-        };
+    if (b.countsTowardLeaderboard) {
+      for (const s of standings) {
+        if (!s || !s.uid || Number(s.answered || 0) <= 0) continue;
+        const entryId = `lq_${safeRunId}_${s.uid}`.slice(0, 128);
+        if (!appDb.scoreEntries[entryId]) {
+          const entryRecord = {
+            id: entryId,
+            userId: String(s.uid),
+            displayName: String(s.name || 'Player').slice(0, 80),
+            avatar: cleanAvatar(s.avatar),
+            sourceType: 'live_quiz',
+            sourceId: safeRunId,
+            sourceTitle: title.slice(0, 160),
+            points: clampInt(s.score, 0, 200000, 0),
+            correctCount: clampInt(s.correct, 0, 500, 0),
+            totalQuestions,
+            quarterKey: period.quarterKey,
+            fyKey: period.fyKey,
+            awardedAt: Date.now(),
+          };
+          writes.push(persistRecord('scoreEntries', entryId, entryRecord));
+        }
       }
     }
-  }
 
-  if (b.liveQuizId && appDb.liveQuizzes[b.liveQuizId]) {
-    appDb.liveQuizzes[b.liveQuizId].status = 'ended';
-    appDb.liveQuizzes[b.liveQuizId].updatedAt = Date.now();
-  }
+    if (b.liveQuizId && appDb.liveQuizzes[b.liveQuizId]) {
+      appDb.liveQuizzes[b.liveQuizId].status = 'ended';
+      appDb.liveQuizzes[b.liveQuizId].updatedAt = Date.now();
+      writes.push(persistRecord('liveQuizzes', b.liveQuizId, appDb.liveQuizzes[b.liveQuizId]));
+    }
 
-  saveAppDb();
-  emitDbChanged(['liveQuizRuns', 'scoreEntries', 'liveQuizzes']);
-  res.json({ item: appDb.liveQuizRuns[safeRunId] });
+    await Promise.all(writes);
+    emitDbChanged(['liveQuizRuns', 'scoreEntries', 'liveQuizzes']);
+    res.json({ item: appDb.liveQuizRuns[safeRunId] });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to record live run.' });
+  }
 });
 
 app.get('/api/data/profiles', requireAuth, (req, res) => {
@@ -1474,51 +1653,65 @@ app.get('/api/admin/users', requireAdmin, (req, res) => {
   res.json({ items });
 });
 
-app.patch('/api/admin/users/:uid', requireAdmin, (req, res) => {
-  const target = appDb.users[req.params.uid];
-  if (!target) return res.status(404).json({ error: 'User not found.' });
-  if (target.uid === req.user.uid) {
-    return res.status(400).json({ error: 'You cannot change your own role or disable your own account.' });
-  }
-  const b = req.body || {};
-  if (b.role !== undefined) {
-    if (!['employee', 'host', 'admin'].includes(b.role)) {
-      return res.status(400).json({ error: 'Invalid role.' });
+app.patch('/api/admin/users/:uid', requireAdmin, async (req, res) => {
+  try {
+    const target = appDb.users[req.params.uid];
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    if (target.uid === req.user.uid) {
+      return res.status(400).json({ error: 'You cannot change your own role or disable your own account.' });
     }
-    target.role = b.role;
+    const b = req.body || {};
+    if (b.role !== undefined) {
+      if (!['employee', 'host', 'admin'].includes(b.role)) {
+        return res.status(400).json({ error: 'Invalid role.' });
+      }
+      target.role = b.role;
+    }
+    if (b.disabled !== undefined) {
+      target.disabled = Boolean(b.disabled);
+    }
+    target.updatedAt = Date.now();
+    await persistRecord('users', target.uid, target);
+    emitDbChanged(['publicProfiles', 'users']);
+    res.json({ item: sanitizeUser(target) });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to update user.' });
   }
-  if (b.disabled !== undefined) {
-    target.disabled = Boolean(b.disabled);
-  }
-  target.updatedAt = Date.now();
-  saveAppDb();
-  emitDbChanged(['publicProfiles', 'users']);
-  res.json({ item: sanitizeUser(target) });
 });
 
-app.post('/api/admin/users/:uid/reset-password', requireAdmin, (req, res) => {
-  const target = appDb.users[req.params.uid];
-  if (!target) return res.status(404).json({ error: 'User not found.' });
-  const newPassword = String((req.body && req.body.newPassword) || '');
-  if (newPassword.length < 6 || newPassword.length > 128) {
-    return res.status(400).json({ error: 'Temporary password must be between 6 and 128 characters.' });
+app.post('/api/admin/users/:uid/reset-password', requireAdmin, async (req, res) => {
+  try {
+    const target = appDb.users[req.params.uid];
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    const newPassword = String((req.body && req.body.newPassword) || '');
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'Temporary password must be between 6 and 128 characters.' });
+    }
+    const { salt, hash } = hashPassword(newPassword);
+    target.passwordSalt = salt;
+    target.passwordHash = hash;
+    target.updatedAt = Date.now();
+    await persistRecord('users', target.uid, target);
+    saveAppDbFileNow();
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to reset password.' });
   }
-  const { salt, hash } = hashPassword(newPassword);
-  target.passwordSalt = salt;
-  target.passwordHash = hash;
-  target.updatedAt = Date.now();
-  saveAppDbNow();
-  res.json({ ok: true });
 });
 
-app.delete('/api/admin/retakes/:userId/:quizId', requireAdmin, (req, res) => {
-  const attemptId = `${req.params.userId}_${req.params.quizId}`;
-  const scoreEntryId = `vq_${req.params.userId}_${req.params.quizId}`;
-  delete appDb.quizAttempts[attemptId];
-  delete appDb.scoreEntries[scoreEntryId];
-  saveAppDb();
-  emitDbChanged(['quizAttempts', 'scoreEntries']);
-  res.json({ ok: true });
+app.delete('/api/admin/retakes/:userId/:quizId', requireAdmin, async (req, res) => {
+  try {
+    const attemptId = `${req.params.userId}_${req.params.quizId}`;
+    const scoreEntryId = `vq_${req.params.userId}_${req.params.quizId}`;
+    await Promise.all([
+      removeRecord('quizAttempts', attemptId),
+      removeRecord('scoreEntries', scoreEntryId),
+    ]);
+    emitDbChanged(['quizAttempts', 'scoreEntries']);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to allow retake.' });
+  }
 });
 
 app.get('/api/admin/backup', requireAdmin, (req, res) => {
@@ -1539,26 +1732,36 @@ app.get('/api/admin/backup', requireAdmin, (req, res) => {
   res.send(JSON.stringify(payload, null, 2));
 });
 
-app.post('/api/admin/backup', requireAdmin, (req, res) => {
-  const b = req.body || {};
-  const keys = [
-    'courses',
-    'videos',
-    'videoQuizzes',
-    'videoProgress',
-    'quizAttempts',
-    'liveQuizzes',
-    'liveQuizRuns',
-    'scoreEntries',
-  ];
-  for (const k of keys) {
-    if (b[k] && typeof b[k] === 'object' && !Array.isArray(b[k])) {
-      appDb[k] = { ...appDb[k], ...b[k] };
+app.post('/api/admin/backup', requireAdmin, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const keys = [
+      'courses',
+      'videos',
+      'videoQuizzes',
+      'videoProgress',
+      'quizAttempts',
+      'liveQuizzes',
+      'liveQuizRuns',
+      'scoreEntries',
+    ];
+    const writes = [];
+    for (const k of keys) {
+      if (b[k] && typeof b[k] === 'object' && !Array.isArray(b[k])) {
+        for (const [docId, docVal] of Object.entries(b[k])) {
+          if (docVal && typeof docVal === 'object') {
+            writes.push(persistRecord(k, docId, docVal));
+          }
+        }
+      }
     }
+    await Promise.all(writes);
+    saveAppDbFileNow();
+    emitDbChanged(keys);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to restore backup.' });
   }
-  saveAppDbNow();
-  emitDbChanged(keys);
-  res.json({ ok: true });
 });
 
 /* ------------------------------------------------------------------ */
@@ -1629,7 +1832,11 @@ app.delete('/api/quizzes/:id', (req, res) => {
   delete byCode[quiz.code];
   delete quizzes[quiz.id];
   delete rt[quiz.id];
-  save();
+  if (pgPool) {
+    pgDelete('liveQuizzesRuntime', req.params.id).catch(() => {});
+  } else {
+    save();
+  }
   res.json({ ok: true });
 });
 
@@ -1682,7 +1889,11 @@ app.get('/api/qr.svg', async (req, res) => {
 });
 
 app.get(['/health', '/healthz'], (req, res) => {
-  res.json({ ok: true, quizzes: Object.keys(quizzes).length });
+  res.json({
+    ok: true,
+    storage: pgPool ? 'postgres' : 'file',
+    quizzes: Object.keys(quizzes).length,
+  });
 });
 
 // SPA fallback for React Router
@@ -1872,7 +2083,14 @@ io.on('connection', (socket) => {
   });
 });
 
-loadAppDb();
-load();
-resumeAll();
-server.listen(PORT, '0.0.0.0', () => console.log(`WeLearn by Aspira running on http://localhost:${PORT}`));
+initStorage()
+  .then(() => {
+    resumeAll();
+    server.listen(PORT, '0.0.0.0', () =>
+      console.log(`WeLearn by Aspira running on http://localhost:${PORT}`)
+    );
+  })
+  .catch((err) => {
+    console.error('Failed to initialize storage:', err);
+    process.exit(1);
+  });
