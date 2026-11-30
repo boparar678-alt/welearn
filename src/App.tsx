@@ -9,6 +9,7 @@ import { HostLivePage } from './pages/HostLivePage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
 import { LessonPage } from './pages/LessonPage';
 import { LivePlayPage } from './pages/LivePlayPage';
+import { LiveQuizzesPage } from './pages/LiveQuizzesPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { QuizTabPage } from './pages/QuizTabPage';
@@ -92,6 +93,14 @@ export const App: React.FC = () => {
               element={
                 <PortalLayout>
                   <LessonPage />
+                </PortalLayout>
+              }
+            />
+            <Route
+              path="/live"
+              element={
+                <PortalLayout>
+                  <LiveQuizzesPage />
                 </PortalLayout>
               }
             />

@@ -1,30 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import {
   BookOpen,
   Download,
-  ExternalLink,
   FileSpreadsheet,
   KeyRound,
-  Plus,
   Radio,
   RotateCcw,
   Sparkles,
-  Trash2,
   Upload,
   Users,
   Video,
 } from 'lucide-react';
+import { LiveQuizDashboard } from '../components/LiveQuizDashboard';
+import { BLANK_QUESTION, QuestionEditorList } from '../components/QuestionEditorList';
 import { useAuth } from '../contexts/AuthContext';
-import { apiFetch } from '../lib/apiClient';
 import {
   allowVideoQuizRetake,
   createCourse,
-  createOrUpdateLiveQuiz,
   createVideo,
   deleteCourse,
-  deleteLiveQuiz,
   deleteVideo,
   exportServerBackup,
   fetchUsersForAdmin,
@@ -32,21 +28,18 @@ import {
   resetUserPasswordByAdmin,
   saveVideoQuiz,
   subscribeCourses,
-  subscribeLiveQuizzes,
   subscribePublicProfiles,
   subscribeScoreEntries,
   subscribeVideoQuizzes,
   subscribeVideos,
   updateCourse,
-  updateLiveQuizSession,
   updateUserRoleAndStatus,
   updateVideo,
 } from '../lib/dbService';
-import { parseFile, parseText } from '../lib/parseQuestions';
+import { parseFile } from '../lib/parseQuestions';
 import {
   type Course,
   type CourseVideo,
-  type LiveQuiz,
   type PublicProfile,
   type QuizQuestion,
   type ScoreEntry,
@@ -56,17 +49,9 @@ import {
 
 type AdminTab = 'live' | 'courses' | 'results' | 'users';
 
-const BLANK_QUESTION = (): QuizQuestion => ({
-  q: '',
-  options: ['', '', '', ''],
-  answer: 0,
-  explanation: '',
-});
-
 export const AdminPage: React.FC = () => {
   const { user, isAdmin, isHost } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
 
   const initialTab = (searchParams.get('tab') as AdminTab) || 'live';
   const [tab, setTab] = useState<AdminTab>(
@@ -85,7 +70,6 @@ export const AdminPage: React.FC = () => {
   const [courses, setCourses] = useState<Course[]>([]);
   const [videos, setVideos] = useState<CourseVideo[]>([]);
   const [videoQuizzes, setVideoQuizzes] = useState<VideoQuiz[]>([]);
-  const [liveQuizzes, setLiveQuizzes] = useState<LiveQuiz[]>([]);
   const [scoreEntries, setScoreEntries] = useState<ScoreEntry[]>([]);
   const [publicProfiles, setPublicProfiles] = useState<PublicProfile[]>([]);
   const [emailMap, setEmailMap] = useState<Record<string, string>>({});
@@ -95,7 +79,6 @@ export const AdminPage: React.FC = () => {
   useEffect(() => {
     if (!isHost) return;
     const unsubs = [
-      subscribeLiveQuizzes(setLiveQuizzes),
       subscribeCourses(setCourses, false),
       subscribeVideos(setVideos, false),
       subscribeVideoQuizzes(setVideoQuizzes, false),
@@ -115,19 +98,6 @@ export const AdminPage: React.FC = () => {
     }
     return () => unsubs.forEach((u) => u());
   }, [isHost, isAdmin]);
-
-  /* ---------------- Live Quiz Builder State ---------------- */
-  const [editingLiveId, setEditingLiveId] = useState<string | undefined>(undefined);
-  const [liveTitle, setLiveTitle] = useState('');
-  const [liveDefaultTime, setLiveDefaultTime] = useState(20);
-  const [liveRevealTime, setLiveRevealTime] = useState(6);
-  const [liveSpeedBonus, setLiveSpeedBonus] = useState(true);
-  const [liveShuffle, setLiveShuffle] = useState(false);
-  const [liveLeaderboard, setLiveLeaderboard] = useState(true);
-  const [liveOpenOnTab, setLiveOpenOnTab] = useState(true);
-  const [liveQuestions, setLiveQuestions] = useState<QuizQuestion[]>([BLANK_QUESTION()]);
-  const [livePasteText, setLivePasteText] = useState('');
-  const [liveSaving, setLiveSaving] = useState(false);
 
   /* ---------------- Course / Video / VideoQuiz State ---------------- */
   const [editingCourseId, setEditingCourseId] = useState<string | undefined>(undefined);
@@ -157,7 +127,6 @@ export const AdminPage: React.FC = () => {
   const [resultsFilter, setResultsFilter] = useState<'all' | 'video_quiz' | 'live_quiz'>('all');
   const [confirmRetakeId, setConfirmRetakeId] = useState<string | null>(null);
   const [confirmDeleteCourseId, setConfirmDeleteCourseId] = useState<string | null>(null);
-  const [confirmDeleteLiveId, setConfirmDeleteLiveId] = useState<string | null>(null);
   const [resetPwdUid, setResetPwdUid] = useState<string | null>(null);
   const [resetPwdValue, setResetPwdValue] = useState('');
 
@@ -179,62 +148,6 @@ export const AdminPage: React.FC = () => {
     setErrorBanner(err instanceof Error ? err.message : String(err));
   }
 
-  /* ---------------- Live Quiz Handlers ---------------- */
-  async function handleLiveFileImport(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const res = await parseFile(file);
-      if (res.errors.length > 0) {
-        fail(res.errors.slice(0, 3).join(' | '));
-        return;
-      }
-      if (res.questions.length === 0) {
-        fail('No valid questions found in file.');
-        return;
-      }
-      setLiveQuestions(
-        res.questions.map((q) => ({
-          q: q.q,
-          options: q.options,
-          answer: q.answer,
-          time: q.time || null,
-          image: q.image || '',
-          explanation: q.explanation || '',
-        }))
-      );
-      notify(`Imported ${res.questions.length} questions from ${file.name}.`);
-    } catch (err) {
-      fail(err);
-    } finally {
-      e.target.value = '';
-    }
-  }
-
-  function handleLivePasteImport() {
-    const res = parseText(livePasteText);
-    if (res.errors.length > 0) {
-      fail(res.errors.slice(0, 3).join(' | '));
-      return;
-    }
-    if (res.questions.length === 0) {
-      fail('No questions detected in pasted CSV/TSV text.');
-      return;
-    }
-    setLiveQuestions(
-      res.questions.map((q) => ({
-        q: q.q,
-        options: q.options,
-        answer: q.answer,
-        time: q.time || null,
-        image: q.image || '',
-        explanation: q.explanation || '',
-      }))
-    );
-    setLivePasteText('');
-    notify(`Imported ${res.questions.length} questions from text.`);
-  }
-
   function validateQuestions(list: QuizQuestion[]): QuizQuestion[] {
     const cleaned = list
       .map((item) => ({
@@ -253,68 +166,6 @@ export const AdminPage: React.FC = () => {
       }
     }
     return cleaned;
-  }
-
-  async function handleSaveLiveQuiz(e: React.FormEvent) {
-    e.preventDefault();
-    if (!user) return;
-    setLiveSaving(true);
-    try {
-      const qs = validateQuestions(liveQuestions);
-      if (!liveTitle.trim()) throw new Error('Enter a live quiz title.');
-      await createOrUpdateLiveQuiz(user.uid, {
-        id: editingLiveId,
-        title: liveTitle,
-        defaultTime: liveDefaultTime,
-        revealTime: liveRevealTime,
-        speedBonus: liveSpeedBonus,
-        shuffleQuestions: liveShuffle,
-        countsTowardLeaderboard: liveLeaderboard,
-        openOnQuizTab: liveOpenOnTab,
-        questions: qs,
-      });
-      setEditingLiveId(undefined);
-      setLiveTitle('');
-      setLiveQuestions([BLANK_QUESTION()]);
-      notify('Live quiz saved.');
-    } catch (err) {
-      fail(err);
-    } finally {
-      setLiveSaving(false);
-    }
-  }
-
-  async function handleLaunchLiveQuiz(lq: LiveQuiz) {
-    try {
-      const data = await apiFetch<{ id?: string; code?: string; hostKey?: string }>(
-        '/api/quizzes',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            liveQuizId: lq.id,
-            title: lq.title,
-            defaultTime: lq.defaultTime,
-            revealTime: lq.revealTime,
-            speedBonus: lq.speedBonus,
-            shuffleQuestions: lq.shuffleQuestions,
-            countsTowardLeaderboard: lq.countsTowardLeaderboard,
-            questions: lq.questions,
-          }),
-        }
-      );
-      if (!data.id || !data.code || !data.hostKey) {
-        throw new Error('Failed to start live session.');
-      }
-      sessionStorage.setItem(`welearn_host_key_${data.id}`, data.hostKey);
-      await updateLiveQuizSession(lq.id, {
-        activeCode: data.code,
-        activeServerId: data.id,
-        status: 'lobby',
-      });
-      navigate(`/host/${data.id}#key=${data.hostKey}`);
-    } catch (err) {
-      fail(err);
-    }
   }
 
   /* ---------------- Course / Video / VideoQuiz Handlers ---------------- */
@@ -671,249 +522,8 @@ export const AdminPage: React.FC = () => {
         )}
       </div>
 
-      {/* ---------------- TAB 1: LIVE QUIZZES ---------------- */}
-      {tab === 'live' && (
-        <div className="space-y-8">
-          {/* Existing Live Quizzes */}
-          <section className="space-y-3">
-            <h2 className="font-display text-lg font-bold text-slate-900">Saved Live Quizzes</h2>
-            {liveQuizzes.length === 0 ? (
-              <div className="bg-white border border-slate-200 rounded-2xl p-6 text-sm text-slate-500">
-                No live quizzes created yet. Use the builder below to create one or upload CSV/Excel questions.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {liveQuizzes.map((lq) => {
-                  const canManage = isAdmin || lq.createdBy === user?.uid;
-                  return (
-                    <div
-                      key={lq.id}
-                      className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4"
-                    >
-                      <div className="space-y-1">
-                        <div className="font-display text-lg font-bold text-slate-900">{lq.title}</div>
-                        <div className="text-xs text-slate-600">
-                          {lq.questions.length} questions · {lq.defaultTime}s/Q ·{' '}
-                          {lq.countsTowardLeaderboard ? 'Counts toward Leaderboard' : 'Practice'}
-                          {lq.activeCode ? ` · Last code: ${lq.activeCode}` : ''}
-                        </div>
-                      </div>
-
-                      {canManage && (
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                          <button
-                            type="button"
-                            onClick={() => void handleLaunchLiveQuiz(lq)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#e71d2e] hover:bg-[#c81625] text-white text-xs font-semibold cursor-pointer"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" /> Launch Live Host
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingLiveId(lq.id);
-                              setLiveTitle(lq.title);
-                              setLiveDefaultTime(lq.defaultTime);
-                              setLiveRevealTime(lq.revealTime);
-                              setLiveSpeedBonus(lq.speedBonus);
-                              setLiveShuffle(lq.shuffleQuestions);
-                              setLiveLeaderboard(lq.countsTowardLeaderboard);
-                              setLiveOpenOnTab(lq.openOnQuizTab);
-                              setLiveQuestions(lq.questions.length ? lq.questions : [BLANK_QUESTION()]);
-                            }}
-                            className="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-                          >
-                            Edit
-                          </button>
-
-                          {confirmDeleteLiveId === lq.id ? (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void deleteLiveQuiz(lq.id);
-                                  setConfirmDeleteLiveId(null);
-                                  notify('Live quiz deleted.');
-                                }}
-                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
-                              >
-                                Confirm Delete
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteLiveId(null)}
-                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteLiveId(lq.id)}
-                              className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer ml-auto"
-                              aria-label="Delete live quiz"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* Create / Edit Live Quiz Form */}
-          <form
-            onSubmit={handleSaveLiveQuiz}
-            className="bg-white border border-slate-200 rounded-2xl p-6 space-y-6"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                {editingLiveId ? 'Edit Live Quiz' : 'Create New Live Quiz'}
-              </h2>
-              <a
-                href="/sample-questions.csv"
-                download
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2e3890] hover:underline"
-              >
-                <Download className="w-3.5 h-3.5" /> Download Sample CSV
-              </a>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <label className="block space-y-1 sm:col-span-1">
-                <span className="text-xs font-semibold text-slate-700">Quiz Title</span>
-                <input
-                  type="text"
-                  required
-                  value={liveTitle}
-                  onChange={(e) => setLiveTitle(e.target.value)}
-                  placeholder="e.g. Q3 Lab Quality Sprint"
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-xs font-semibold text-slate-700">Seconds / Question</span>
-                <input
-                  type="number"
-                  min={5}
-                  max={600}
-                  value={liveDefaultTime}
-                  onChange={(e) => setLiveDefaultTime(Number(e.target.value) || 20)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-xs font-semibold text-slate-700">Reveal Seconds</span>
-                <input
-                  type="number"
-                  min={3}
-                  max={120}
-                  value={liveRevealTime}
-                  onChange={(e) => setLiveRevealTime(Number(e.target.value) || 6)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
-              <label className="flex items-center gap-2 font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={liveSpeedBonus}
-                  onChange={(e) => setLiveSpeedBonus(e.target.checked)}
-                />
-                Speed Bonus Points
-              </label>
-              <label className="flex items-center gap-2 font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={liveShuffle}
-                  onChange={(e) => setLiveShuffle(e.target.checked)}
-                />
-                Shuffle Questions
-              </label>
-              <label className="flex items-center gap-2 font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={liveLeaderboard}
-                  onChange={(e) => setLiveLeaderboard(e.target.checked)}
-                />
-                Counts Toward Leaderboard
-              </label>
-              <label className="flex items-center gap-2 font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={liveOpenOnTab}
-                  onChange={(e) => setLiveOpenOnTab(e.target.checked)}
-                />
-                List Open Session in Quiz Tab
-              </label>
-            </div>
-
-            {/* Bulk Import */}
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                  Bulk Import Questions (CSV / Excel)
-                </span>
-                <input
-                  type="file"
-                  accept=".csv,.tsv,.txt,.xlsx,.xls"
-                  onChange={(e) => void handleLiveFileImport(e)}
-                  className="text-xs text-slate-600"
-                />
-              </div>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <textarea
-                  rows={2}
-                  value={livePasteText}
-                  onChange={(e) => setLivePasteText(e.target.value)}
-                  placeholder="Or paste CSV/tab-separated rows (Question, A, B, C, D, Answer)..."
-                  className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={handleLivePasteImport}
-                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 shrink-0 cursor-pointer"
-                >
-                  Parse Pasted Text
-                </button>
-              </div>
-            </div>
-
-            <QuestionEditorList questions={liveQuestions} onChange={setLiveQuestions} />
-
-            <div className="flex items-center gap-3">
-              <button
-                type="submit"
-                disabled={liveSaving}
-                className="px-5 py-2.5 rounded-xl bg-[#2e3890] hover:bg-[#232b73] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {liveSaving ? 'Saving...' : editingLiveId ? 'Update Live Quiz' : 'Save Live Quiz'}
-              </button>
-              {editingLiveId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingLiveId(undefined);
-                    setLiveTitle('');
-                    setLiveQuestions([BLANK_QUESTION()]);
-                  }}
-                  className="px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700 cursor-pointer"
-                >
-                  Cancel Edit
-                </button>
-              )}
-            </div>
-          </form>
-        </div>
-      )}
+      {/* ---------------- TAB 1: LIVE QUIZZES (Identical Shared Dashboard) ---------------- */}
+      {tab === 'live' && <LiveQuizDashboard showHeading={false} />}
 
       {/* ---------------- TAB 2: COURSES & VIDEO QUIZZES ---------------- */}
       {tab === 'courses' && isAdmin && (
@@ -1272,7 +882,7 @@ export const AdminPage: React.FC = () => {
               </label>
             </div>
 
-            <QuestionEditorList questions={vqQuestions} onChange={setVqQuestions} />
+            <QuestionEditorList questions={vqQuestions} onChange={setVqQuestions} showLiveFields={false} />
 
             <button
               type="submit"
@@ -1518,97 +1128,3 @@ export const AdminPage: React.FC = () => {
   );
 };
 
-/* ---------- Shared Question List Editor ---------- */
-const QuestionEditorList: React.FC<{
-  questions: QuizQuestion[];
-  onChange: (next: QuizQuestion[]) => void;
-}> = ({ questions, onChange }) => {
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
-          Questions ({questions.length})
-        </span>
-        <button
-          type="button"
-          onClick={() => onChange([...questions, BLANK_QUESTION()])}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" /> Add Question
-        </button>
-      </div>
-
-      {questions.map((q, qi) => (
-        <div key={qi} className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/50">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-[#2e3890]">Question {qi + 1}</span>
-            {questions.length > 1 && (
-              <button
-                type="button"
-                onClick={() => onChange(questions.filter((_, idx) => idx !== qi))}
-                className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
-              >
-                Remove
-              </button>
-            )}
-          </div>
-
-          <input
-            type="text"
-            value={q.q}
-            onChange={(e) => {
-              const next = [...questions];
-              next[qi] = { ...q, q: e.target.value };
-              onChange(next);
-            }}
-            placeholder="Enter question text..."
-            className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
-          />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {q.options.map((opt, oi) => (
-              <div key={oi} className="flex items-center gap-2">
-                <input
-                  type="radio"
-                  name={`ans_${qi}`}
-                  checked={q.answer === oi}
-                  onChange={() => {
-                    const next = [...questions];
-                    next[qi] = { ...q, answer: oi };
-                    onChange(next);
-                  }}
-                  title="Mark as correct option"
-                />
-                <input
-                  type="text"
-                  value={opt}
-                  onChange={(e) => {
-                    const next = [...questions];
-                    const opts = [...q.options];
-                    opts[oi] = e.target.value;
-                    next[qi] = { ...q, options: opts };
-                    onChange(next);
-                  }}
-                  placeholder={`Option ${'ABCDEF'[oi]}`}
-                  className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                />
-              </div>
-            ))}
-          </div>
-
-          <input
-            type="text"
-            value={q.explanation || ''}
-            onChange={(e) => {
-              const next = [...questions];
-              next[qi] = { ...q, explanation: e.target.value };
-              onChange(next);
-            }}
-            placeholder="Optional explanation shown after answer reveal..."
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs"
-          />
-        </div>
-      ))}
-    </div>
-  );
-};

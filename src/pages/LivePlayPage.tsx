@@ -17,6 +17,14 @@ import {
 import { createSocket } from '../lib/socket';
 import { AVATAR_OPTIONS } from '../lib/types';
 
+interface LeaderboardRow {
+  rank: number;
+  uid?: string;
+  name: string;
+  avatar: string;
+  score: number;
+}
+
 interface PublicState {
   status: 'lobby' | 'running' | 'ended';
   title: string;
@@ -33,7 +41,8 @@ interface PublicState {
   question?: { text: string; options: string[]; image?: string; time: number };
   answer?: number;
   explanation?: string;
-  top?: Array<{ rank: number; name: string; avatar: string; score: number; correct: number }>;
+  nextIsLast?: boolean;
+  top?: LeaderboardRow[];
 }
 
 interface PersonalState {
@@ -41,7 +50,6 @@ interface PersonalState {
   name: string;
   avatar: string;
   score: number;
-  correct: number;
   answered: number;
   qIndex: number;
   rank: number | null;
@@ -51,9 +59,9 @@ interface PersonalState {
 
 const LETTERS = 'ABCDEF';
 const TILE_COLORS = [
-  'bg-[#2e3890] hover:bg-[#232b73] text-white',
   'bg-[#e71d2e] hover:bg-[#c81625] text-white',
-  'bg-amber-600 hover:bg-amber-700 text-white',
+  'bg-[#2e3890] hover:bg-[#232b73] text-white',
+  'bg-amber-500 hover:bg-amber-600 text-white',
   'bg-emerald-600 hover:bg-emerald-700 text-white',
   'bg-purple-600 hover:bg-purple-700 text-white',
   'bg-sky-600 hover:bg-sky-700 text-white',
@@ -73,6 +81,7 @@ export const LivePlayPage: React.FC = () => {
   const [kicked, setKicked] = useState(false);
   const [muted, setMuted] = useState(isSfxMuted());
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const [timePct, setTimePct] = useState(100);
   const [picking, setPicking] = useState(false);
 
   const socketRef = useRef<ReturnType<typeof createSocket> | null>(null);
@@ -154,8 +163,16 @@ export const LivePlayPage: React.FC = () => {
     s.on('you', (nextYou: PersonalState | null) => {
       if (nextYou) setYou(nextYou);
     });
-    s.on('tick', (t: { players: number }) => {
-      setState((prev) => (prev ? { ...prev, players: t.players } : prev));
+    s.on('tick', (t: { players: number; top?: LeaderboardRow[] }) => {
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              players: t.players,
+              top: t.top ?? prev.top,
+            }
+          : prev
+      );
     });
     s.on('kicked', () => {
       setKicked(true);
@@ -176,24 +193,37 @@ export const LivePlayPage: React.FC = () => {
   useEffect(() => {
     if (!state || !state.endsAt) {
       setSecondsLeft(0);
+      setTimePct(0);
       return;
     }
+    const totalMs =
+      state.phase === 'question' && state.question?.time
+        ? state.question.time * 1000
+        : 3000;
     const tick = () => {
       const serverNow = Date.now() + skewRef.current;
-      setSecondsLeft(Math.max(0, Math.ceil((state.endsAt - serverNow) / 1000)));
+      const rem = Math.max(0, state.endsAt - serverNow);
+      setSecondsLeft(Math.ceil(rem / 1000));
+      setTimePct(Math.max(0, Math.min(100, (rem / totalMs) * 100)));
     };
     tick();
-    const tid = window.setInterval(tick, 250);
+    const tid = window.setInterval(tick, 150);
     return () => window.clearInterval(tid);
-  }, [state?.endsAt, state?.phase, state?.qIndex]);
+  }, [state?.endsAt, state?.phase, state?.qIndex, state?.question?.time]);
 
   useEffect(() => {
     if (!state || !you) return;
 
+    if (state.status === 'lobby') {
+      revealedQRef.current = -1;
+      prevRankRef.current = null;
+      return;
+    }
+
     if (state.status === 'running' && state.phase === 'reveal' && revealedQRef.current !== state.qIndex) {
       revealedQRef.current = state.qIndex;
       if (you.answer?.ok === true) playCorrect();
-      else if (you.answer?.ok === false) playWrong();
+      else playWrong();
 
       if (you.rank && prevRankRef.current && you.rank < prevRankRef.current) {
         playLeaderboardChange();
@@ -222,7 +252,7 @@ export const LivePlayPage: React.FC = () => {
           runId: state.runId,
           quizTitle: state.title,
           score: you.score,
-          correctCount: you.correct,
+          correctCount: 0,
           totalQuestions: state.total,
         }).catch(() => {});
       }
@@ -260,12 +290,14 @@ export const LivePlayPage: React.FC = () => {
   }
 
   const topPodium = useMemo(() => (state?.top || []).slice(0, 3), [state?.top]);
+  const isMe = (row: LeaderboardRow) =>
+    (you?.uid && row.uid && row.uid === you.uid) || (you?.name && row.name === you.name);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       {/* Standalone Non-Linking Brand Header — No Navigation to Courses/Home/Admin */}
       <header className="bg-white border-b border-slate-200">
-        <div className="max-w-3xl mx-auto px-4 h-16 flex items-center justify-between">
+        <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between">
           <img
             src="/assets/aistudio/welearn-logo-wide_2104f581.svg"
             alt="WeLearn by Aspira"
@@ -283,7 +315,7 @@ export const LivePlayPage: React.FC = () => {
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 py-8">
-        <div className="w-full max-w-2xl">
+        <div className={`w-full ${state?.status === 'running' ? 'max-w-5xl' : 'max-w-2xl'}`}>
           {kicked && (
             <div className="mb-4 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium text-center">
               You were removed from the session by the host.
@@ -380,111 +412,173 @@ export const LivePlayPage: React.FC = () => {
                 Waiting for host to start · {state.players} joined
               </div>
             </div>
-          ) : state.status === 'running' && state.phase === 'countdown' ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-[#e71d2e]">
-                Get Ready
-              </div>
-              <div className="font-display text-6xl font-extrabold text-[#2e3890] tabular-nums">
-                {Math.max(1, secondsLeft)}
-              </div>
-              <p className="text-sm text-slate-600">First question coming up...</p>
-            </div>
-          ) : state.status === 'running' && state.phase === 'question' && state.question ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Question {state.qIndex + 1} of {state.total}
-                </span>
-                <span className="font-mono text-lg font-bold px-3 py-1 rounded-lg bg-[#2e3890]/10 text-[#2e3890] tabular-nums">
-                  {secondsLeft}s
-                </span>
-              </div>
+          ) : state.status === 'running' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+              {/* Left 2 cols: Timer + Question */}
+              <div className="lg:col-span-2">
+                {state.phase === 'countdown' ? (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#e71d2e]">
+                      Get Ready
+                    </div>
+                    <div className="font-display text-6xl font-extrabold text-[#2e3890] tabular-nums">
+                      {Math.max(1, secondsLeft)}
+                    </div>
+                    <p className="text-sm text-slate-600">First question coming up...</p>
+                  </div>
+                ) : state.phase === 'question' && state.question ? (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                          Question {state.qIndex + 1} of {state.total}
+                        </span>
+                        <span className="font-mono text-lg font-bold px-3 py-1 rounded-lg bg-[#2e3890]/10 text-[#2e3890] tabular-nums">
+                          {secondsLeft}s
+                        </span>
+                      </div>
+                      <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-150 ${
+                            secondsLeft <= 5 ? 'bg-[#e71d2e]' : 'bg-[#2e3890]'
+                          }`}
+                          style={{ width: `${timePct}%` }}
+                        />
+                      </div>
+                    </div>
 
-              <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900">
-                {state.question.text}
-              </h2>
+                    {state.question.image && (
+                      <img
+                        src={state.question.image}
+                        alt="Question visual"
+                        className="max-h-56 mx-auto rounded-xl border border-slate-200 object-contain"
+                      />
+                    )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {state.question.options.map((opt, oi) => {
-                  const pickedThis = you?.answer?.c === oi;
-                  const disabled = Boolean(you?.answer) || picking;
-                  return (
-                    <button
-                      key={oi}
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => submitAnswer(oi)}
-                      className={`p-4 rounded-xl text-left font-semibold text-sm sm:text-base transition-all flex items-center gap-3 cursor-pointer disabled:cursor-default ${
-                        TILE_COLORS[oi % TILE_COLORS.length]
-                      } ${
-                        you?.answer && !pickedThis ? 'opacity-40' : ''
-                      } ${pickedThis ? 'ring-4 ring-slate-900/30' : ''}`}
-                    >
-                      <span className="w-7 h-7 rounded-lg bg-white/20 font-mono text-xs font-bold flex items-center justify-center shrink-0">
-                        {LETTERS[oi]}
+                    <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900">
+                      {state.question.text}
+                    </h2>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {state.question.options.map((opt, oi) => {
+                        const pickedThis = you?.answer?.c === oi;
+                        const disabled = Boolean(you?.answer) || picking;
+                        return (
+                          <button
+                            key={oi}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => submitAnswer(oi)}
+                            className={`p-4 rounded-xl text-left font-semibold text-sm sm:text-base transition-all flex items-center gap-3 cursor-pointer disabled:cursor-default ${
+                              TILE_COLORS[oi % TILE_COLORS.length]
+                            } ${
+                              you?.answer && !pickedThis ? 'opacity-40' : ''
+                            } ${pickedThis ? 'ring-4 ring-slate-900/30' : ''}`}
+                          >
+                            <span className="w-7 h-7 rounded-lg bg-white/20 font-mono text-xs font-bold flex items-center justify-center shrink-0">
+                              {LETTERS[oi]}
+                            </span>
+                            <span>{opt}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {you?.answer && (
+                      <div className="text-center text-sm font-semibold text-slate-600">
+                        Answer submitted! Waiting for timer...
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  /* Reveal phase (only after all online users answered or time is up) */
+                  <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 text-center space-y-5">
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Question {state.qIndex + 1} of {state.total}
                       </span>
-                      <span>{opt}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                      <span className="font-mono text-base font-bold px-3 py-1 rounded-lg bg-[#2e3890]/10 text-[#2e3890] tabular-nums">
+                        {secondsLeft}s
+                      </span>
+                    </div>
 
-              {you?.answer && (
-                <div className="text-center text-sm font-semibold text-slate-600">
-                  Answer locked in! Waiting for reveal...
-                </div>
-              )}
-            </div>
-          ) : state.status === 'running' && state.phase === 'reveal' ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5 text-center">
-              {you?.answer?.ok ? (
-                <>
-                  <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
-                  <h2 className="font-display text-2xl font-extrabold text-emerald-800">
-                    Correct! +{you.answer.pts} pts
-                  </h2>
-                </>
-              ) : (
-                <>
-                  <XCircle className="w-12 h-12 text-rose-600 mx-auto" />
-                  <h2 className="font-display text-2xl font-extrabold text-rose-800">
-                    {you?.answer ? 'Not quite!' : 'Time up!'}
-                  </h2>
-                </>
-              )}
+                    {you?.answer?.ok ? (
+                      <div className="space-y-2">
+                        <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
+                        <h2 className="font-display text-2xl font-extrabold text-emerald-800">
+                          Correct! +{you.answer.pts} pts
+                        </h2>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <XCircle className="w-12 h-12 text-rose-600 mx-auto" />
+                        <h2 className="font-display text-2xl font-extrabold text-rose-800">
+                          {you?.answer ? 'Not quite!' : 'Time up!'}
+                        </h2>
+                      </div>
+                    )}
 
-              {typeof state.answer === 'number' && state.question && (
-                <div className="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-semibold">
-                  Correct Answer: {LETTERS[state.answer]}. {state.question.options[state.answer]}
-                </div>
-              )}
+                    {typeof state.answer === 'number' && state.question && (
+                      <div className="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-semibold">
+                        Correct Answer: {LETTERS[state.answer]}. {state.question.options[state.answer]}
+                      </div>
+                    )}
 
-              {state.explanation && (
-                <p className="text-sm text-slate-600 bg-slate-50 rounded-xl p-3 border border-slate-100">
-                  {state.explanation}
-                </p>
-              )}
+                    {state.explanation && (
+                      <p className="text-sm text-slate-600 bg-slate-50 rounded-xl p-3 border border-slate-100">
+                        {state.explanation}
+                      </p>
+                    )}
 
-              <div className="flex items-center justify-center gap-6 pt-2 border-t border-slate-100 text-sm">
-                <div>
-                  <span className="text-slate-500">Your Score:</span>{' '}
-                  <strong className="font-mono text-[#2e3890] tabular-nums">
-                    {you?.score.toLocaleString()}
-                  </strong>
-                </div>
-                {you?.rank && (
-                  <div>
-                    <span className="text-slate-500">Rank:</span>{' '}
-                    <strong className="tabular-nums">
-                      #{you.rank} / {you.players}
-                    </strong>
+                    <p className="text-xs font-semibold text-slate-500">
+                      {state.nextIsLast ? 'Final leaderboard coming up...' : 'Next question coming up...'}
+                    </p>
                   </div>
                 )}
               </div>
+
+              {/* Right col: Always-visible Live Leaderboard */}
+              <aside className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#2e3890]">
+                      Live Leaderboard
+                    </div>
+                    {you && (
+                      <div className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                        Your Rank: <strong>{you.rank ? `#${you.rank}` : '—'}</strong> ·{' '}
+                        <strong>{you.score.toLocaleString()} pts</strong>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {!state.top || state.top.length === 0 ? (
+                  <p className="text-xs text-slate-500">Waiting for scores...</p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {state.top.map((row) => (
+                      <div
+                        key={`${row.rank}_${row.name}`}
+                        className={`py-2 px-2.5 rounded-lg flex items-center justify-between text-xs ${
+                          isMe(row) ? 'bg-[#2e3890]/10 font-bold text-[#2e3890]' : 'text-slate-800'
+                        }`}
+                      >
+                        <span className="truncate pr-2">
+                          <span className="font-mono mr-2">#{row.rank}</span>
+                          {row.avatar} {row.name} {isMe(row) ? '(You)' : ''}
+                        </span>
+                        <span className="font-mono font-bold tabular-nums shrink-0">
+                          {row.score.toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </aside>
             </div>
           ) : (
-            /* ENDED SCREEN — NO Back to Home / Upload / Host links */
+            /* ENDED SCREEN — Live Leaderboard Only, NO Right Answers */
             <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6 text-center animate-winner-pop">
               <div className="text-4xl">{you?.avatar || avatar}</div>
               <div className="space-y-1">
@@ -507,7 +601,13 @@ export const LivePlayPage: React.FC = () => {
                   {topPodium.map((p, idx) => (
                     <div
                       key={`${p.rank}_${p.name}`}
-                      className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-1"
+                      className={`p-4 rounded-xl border space-y-1 ${
+                        idx === 0
+                          ? 'border-amber-300 bg-amber-50/70'
+                          : idx === 1
+                          ? 'border-slate-300 bg-slate-50'
+                          : 'border-orange-200 bg-orange-50/60'
+                      }`}
                     >
                       <div className="text-2xl">{idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉'}</div>
                       <div className="text-2xl">{p.avatar}</div>
@@ -519,6 +619,32 @@ export const LivePlayPage: React.FC = () => {
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {state.top && state.top.length > 0 && (
+                <div className="text-left space-y-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-500 text-center">
+                    Final Leaderboard
+                  </div>
+                  <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
+                    {state.top.map((row) => (
+                      <div
+                        key={`final_${row.rank}_${row.name}`}
+                        className={`px-4 py-2.5 flex items-center justify-between text-xs ${
+                          isMe(row) ? 'bg-[#2e3890]/10 font-bold text-[#2e3890]' : 'bg-white text-slate-800'
+                        }`}
+                      >
+                        <span>
+                          <span className="font-mono mr-2">#{row.rank}</span>
+                          {row.avatar} {row.name} {isMe(row) ? '(You)' : ''}
+                        </span>
+                        <span className="font-mono font-bold tabular-nums">
+                          {row.score.toLocaleString()} pts
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

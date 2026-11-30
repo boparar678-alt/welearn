@@ -1,14 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Check,
   Copy,
   Download,
+  Eye,
   Play,
+  QrCode,
   RotateCcw,
+  Search,
+  Settings,
   SkipForward,
   Square,
+  Trash2,
   UserX,
   Volume2,
   VolumeX,
@@ -52,7 +57,16 @@ interface HostLeaderboardRow {
   score: number;
   correct: number;
   answered: number;
+  totalMs?: number;
   online: boolean;
+}
+
+interface HostSettings {
+  defaultTime: number;
+  revealTime: number;
+  speedBonus: boolean;
+  shuffleQuestions: boolean;
+  countsTowardLeaderboard: boolean;
 }
 
 interface HostState {
@@ -70,12 +84,15 @@ interface HostState {
   now: number;
   players: number;
   online: number;
+  settings?: HostSettings;
   questions: QuizQuestion[];
   question?: { text: string; options: string[]; image?: string; time: number };
   answer?: number;
+  explanation?: string;
   dist?: number[];
   attempted?: number;
   correctCount?: number;
+  perQuestion?: Array<{ attempted: number; correct: number }>;
   leaderboard: HostLeaderboardRow[];
   current?: {
     qIndex: number;
@@ -84,11 +101,19 @@ interface HostState {
   };
 }
 
+interface PastQuestionInspection {
+  qIndex: number;
+  attempts: HostAttemptRow[];
+  notAttempted: HostNotAttemptedRow[];
+  question: QuizQuestion;
+}
+
 const LETTERS = 'ABCDEF';
 
 export const HostLivePage: React.FC = () => {
   const { id = '' } = useParams();
-  const { user } = useAuth();
+  const navigate = useNavigate();
+  const { user, isHost } = useAuth();
 
   const hostKey = useMemo(() => {
     const hash = typeof window !== 'undefined' ? window.location.hash : '';
@@ -105,8 +130,27 @@ export const HostLivePage: React.FC = () => {
   const [muted, setMuted] = useState(isSfxMuted());
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedWa, setCopiedWa] = useState(false);
-  const [attemptTab, setAttemptTab] = useState<'attempted' | 'pending'>('attempted');
+
+  const [inspectorTab, setInspectorTab] = useState<'attempts' | 'leaderboard' | 'questions'>('attempts');
+  const [attemptSubTab, setAttemptSubTab] = useState<'attempted' | 'pending'>('attempted');
+  const [searchQuery, setSearchQuery] = useState('');
   const [secondsLeft, setSecondsLeft] = useState(0);
+
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [showLobbyQuestions, setShowLobbyQuestions] = useState(false);
+  const [showLobbySettings, setShowLobbySettings] = useState(false);
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState(false);
+
+  // Lobby settings editor state
+  const [editTitle, setEditTitle] = useState('');
+  const [editDefaultTime, setEditDefaultTime] = useState(20);
+  const [editRevealTime, setEditRevealTime] = useState(6);
+  const [editSpeedBonus, setEditSpeedBonus] = useState(true);
+  const [editShuffle, setEditShuffle] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Past question inspection state
+  const [inspectedQ, setInspectedQ] = useState<PastQuestionInspection | null>(null);
 
   const socketRef = useRef<ReturnType<typeof createSocket> | null>(null);
   const skewRef = useRef(0);
@@ -115,7 +159,7 @@ export const HostLivePage: React.FC = () => {
 
   useEffect(() => {
     if (!id || !hostKey) {
-      setError('Missing host key. Launch this live quiz from the Admin Console.');
+      setError('Missing host key. Launch this live quiz from the Live Quizzes Dashboard.');
       return;
     }
 
@@ -149,6 +193,16 @@ export const HostLivePage: React.FC = () => {
       socketRef.current = null;
     };
   }, [id, hostKey]);
+
+  useEffect(() => {
+    if (state?.settings) {
+      setEditTitle(state.title);
+      setEditDefaultTime(state.settings.defaultTime);
+      setEditRevealTime(state.settings.revealTime);
+      setEditSpeedBonus(state.settings.speedBonus);
+      setEditShuffle(state.settings.shuffleQuestions);
+    }
+  }, [state?.id, state?.status]);
 
   useEffect(() => {
     if (!state || !state.endsAt) {
@@ -205,9 +259,95 @@ export const HostLivePage: React.FC = () => {
     }
   }, [state, user]);
 
-  const joinUrl = state
-    ? `${window.location.origin}/join/${state.code}`
-    : '';
+  function inspectQuestionAttempts(qIndex: number) {
+    socketRef.current?.emit(
+      'host:attempts',
+      { qIndex },
+      (res: {
+        ok?: boolean;
+        error?: string;
+        qIndex?: number;
+        attempts?: HostAttemptRow[];
+        notAttempted?: HostNotAttemptedRow[];
+        question?: QuizQuestion;
+      }) => {
+        if (res?.ok && res.question && typeof res.qIndex === 'number') {
+          setInspectedQ({
+            qIndex: res.qIndex,
+            attempts: res.attempts || [],
+            notAttempted: res.notAttempted || [],
+            question: res.question,
+          });
+        }
+      }
+    );
+  }
+
+  async function handleSaveLobbySettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!state) return;
+    setSavingSettings(true);
+    try {
+      const res = await fetch(`/api/quizzes/${encodeURIComponent(state.id)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-host-key': hostKey,
+        },
+        body: JSON.stringify({
+          title: editTitle,
+          defaultTime: editDefaultTime,
+          revealTime: editRevealTime,
+          speedBonus: editSpeedBonus,
+          shuffleQuestions: editShuffle,
+        }),
+      });
+      if (res.ok) {
+        setShowLobbySettings(false);
+      }
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  async function handleDeleteRuntimeSession() {
+    if (!state) return;
+    await fetch(`/api/quizzes/${encodeURIComponent(state.id)}`, {
+      method: 'DELETE',
+      headers: { 'x-host-key': hostKey },
+    }).catch(() => {});
+    if (state.liveQuizId) {
+      await updateLiveQuizSession(state.liveQuizId, {
+        activeCode: '',
+        activeServerId: '',
+        status: 'draft',
+      }).catch(() => {});
+    }
+    sessionStorage.removeItem(`welearn_host_key_${state.id}`);
+    navigate('/admin?tab=live');
+  }
+
+  const joinUrl = state ? `${window.location.origin}/join/${state.code}` : '';
+  const searchLower = searchQuery.trim().toLowerCase();
+
+  if (!isHost) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-12">
+        <div className="bg-white border border-rose-200 rounded-2xl p-8 text-center space-y-4">
+          <h1 className="font-display text-xl font-bold text-slate-900">Host Console Restricted</h1>
+          <p className="text-sm text-slate-600">
+            Only administrators or quiz hosts can open the Live Quiz Host Console.
+          </p>
+          <Link
+            to="/quiz"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2e3890] text-white text-sm font-semibold"
+          >
+            <ArrowLeft className="w-4 h-4" /> Back to Quiz
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   if (error) {
     return (
@@ -235,6 +375,26 @@ export const HostLivePage: React.FC = () => {
   }
 
   const attemptedPlayers = state.leaderboard.filter((p) => p.answered > 0);
+  const currentAttempted = state.attempted || 0;
+  const currentCorrect = state.correctCount || 0;
+  const currentAccuracy =
+    currentAttempted > 0 ? Math.round((currentCorrect / currentAttempted) * 100) : 0;
+  const currentProgressPct =
+    state.players > 0 ? Math.min(100, Math.round((currentAttempted / state.players) * 100)) : 0;
+  const currentExplanation =
+    state.explanation ||
+    (state.qIndex >= 0 ? state.questions[state.qIndex]?.explanation : '') ||
+    '';
+
+  const filteredLeaderboard = state.leaderboard.filter(
+    (p) => !searchLower || p.name.toLowerCase().includes(searchLower)
+  );
+  const filteredAttempts = (state.current?.attempts || []).filter(
+    (a) => !searchLower || a.name.toLowerCase().includes(searchLower)
+  );
+  const filteredNotAttempted = (state.current?.notAttempted || []).filter(
+    (p) => !searchLower || p.name.toLowerCase().includes(searchLower)
+  );
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -250,10 +410,17 @@ export const HostLivePage: React.FC = () => {
             <h1 className="font-display font-bold text-slate-900 truncate">{state.title}</h1>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <span className="font-mono text-sm font-bold px-3 py-1 rounded-lg bg-[#2e3890]/10 text-[#2e3890]">
               {state.code}
             </span>
+            <button
+              type="button"
+              onClick={() => setShowQrModal((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              <QrCode className="w-4 h-4" /> Share / QR
+            </button>
             <button
               type="button"
               onClick={() => setMuted(setSfxMuted(!muted))}
@@ -267,35 +434,16 @@ export const HostLivePage: React.FC = () => {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        {/* LOBBY */}
-        {state.status === 'lobby' && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-[#e71d2e]">
-                    Lobby Open
-                  </div>
-                  <h2 className="font-display text-3xl font-extrabold text-slate-900 tracking-tight mt-1">
-                    Join Code:{' '}
-                    <span className="font-mono text-[#2e3890] tracking-widest">{state.code}</span>
-                  </h2>
-                  <p className="text-sm text-slate-600 mt-1">
-                    {state.total} questions · {state.players} joined ({state.online} online)
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={state.players === 0}
-                  onClick={() => socketRef.current?.emit('host:start')}
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#e71d2e] hover:bg-[#c81625] disabled:opacity-45 text-white font-semibold text-sm cursor-pointer shrink-0"
-                >
-                  <Play className="w-4 h-4" /> Start Quiz
-                </button>
+        {showQrModal && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="space-y-2 flex-1 min-w-0">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#2e3890]">
+                Participant Join Link &amp; Code
               </div>
-
-              <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <div className="font-mono text-xl font-extrabold text-slate-900 tracking-widest">
+                {state.code}
+              </div>
+              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
                 <input
                   type="text"
                   readOnly
@@ -315,55 +463,267 @@ export const HostLivePage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2e3890] text-white text-xs font-semibold cursor-pointer"
                 >
                   {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedLink ? 'Copied' : 'Copy Link'}
+                  {copiedLink ? 'Copied' : 'Copy'}
                 </button>
               </div>
+            </div>
+            <img
+              src={`/api/qr.svg?text=${encodeURIComponent(joinUrl)}`}
+              alt="QR code to join live quiz"
+              className="w-32 h-32 rounded-xl border border-slate-100 shrink-0"
+            />
+          </div>
+        )}
 
-              <div className="space-y-3">
-                <h3 className="font-display font-bold text-slate-900">
-                  Players Joined ({state.leaderboard.length})
-                </h3>
-                {state.leaderboard.length === 0 ? (
-                  <p className="text-sm text-slate-500">
-                    Waiting for participants to join via link, code, or QR...
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                    {state.leaderboard.map((p) => (
-                      <div
-                        key={p.pid}
-                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span>{p.avatar}</span>
-                          <span className="text-sm font-semibold text-slate-800 truncate">{p.name}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => socketRef.current?.emit('host:kick', { pid: p.pid })}
-                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                          title="Kick player"
-                        >
-                          <UserX className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))}
+        {/* LOBBY */}
+        {state.status === 'lobby' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#e71d2e]">
+                      Lobby Open
+                    </div>
+                    <h2 className="font-display text-3xl font-extrabold text-slate-900 tracking-tight mt-1">
+                      Join Code:{' '}
+                      <span className="font-mono text-[#2e3890] tracking-widest">{state.code}</span>
+                    </h2>
+                    <p className="text-sm text-slate-600 mt-1">
+                      {state.total} questions · {state.players} joined ({state.online} online)
+                    </p>
                   </div>
+
+                  <button
+                    type="button"
+                    disabled={state.players === 0}
+                    onClick={() => socketRef.current?.emit('host:start')}
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#e71d2e] hover:bg-[#c81625] disabled:opacity-45 text-white font-semibold text-sm cursor-pointer shrink-0"
+                  >
+                    <Play className="w-4 h-4" /> Start Quiz
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <input
+                    type="text"
+                    readOnly
+                    value={joinUrl}
+                    className="flex-1 bg-transparent text-xs font-mono text-slate-700 outline-none min-w-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void copyText(joinUrl).then((ok) => {
+                        if (ok) {
+                          setCopiedLink(true);
+                          window.setTimeout(() => setCopiedLink(false), 2000);
+                        }
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2e3890] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedLink ? 'Copied' : 'Copy Link'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowLobbyQuestions((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    {showLobbyQuestions ? 'Hide Questions' : `Preview Questions (${state.questions.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowLobbySettings((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    Session Settings
+                  </button>
+
+                  {confirmDeleteSession ? (
+                    <div className="inline-flex items-center gap-1.5 ml-auto">
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteRuntimeSession()}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Confirm Close Session
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteSession(false)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSession(true)}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer ml-auto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Close Session
+                    </button>
+                  )}
+                </div>
+
+                {showLobbySettings && (
+                  <form
+                    onSubmit={handleSaveLobbySettings}
+                    className="border border-slate-200 rounded-xl p-4 bg-slate-50 space-y-3"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-semibold text-slate-700">Title</span>
+                        <input
+                          type="text"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs font-semibold text-slate-700">Sec / Question</span>
+                        <input
+                          type="number"
+                          min={5}
+                          max={600}
+                          value={editDefaultTime}
+                          onChange={(e) => setEditDefaultTime(Number(e.target.value) || 20)}
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs font-semibold text-slate-700">Reveal Sec</span>
+                        <input
+                          type="number"
+                          min={3}
+                          max={120}
+                          value={editRevealTime}
+                          onChange={(e) => setEditRevealTime(Number(e.target.value) || 6)}
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-slate-700">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editSpeedBonus}
+                          onChange={(e) => setEditSpeedBonus(e.target.checked)}
+                        />
+                        Speed Bonus
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editShuffle}
+                          onChange={(e) => setEditShuffle(e.target.checked)}
+                        />
+                        Shuffle Questions
+                      </label>
+                      <button
+                        type="submit"
+                        disabled={savingSettings}
+                        className="ml-auto px-3.5 py-1.5 rounded-lg bg-[#2e3890] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {savingSettings ? 'Saving...' : 'Save Settings'}
+                      </button>
+                    </div>
+                  </form>
                 )}
+
+                <div className="space-y-3">
+                  <h3 className="font-display font-bold text-slate-900">
+                    Players Joined ({state.leaderboard.length})
+                  </h3>
+                  {state.leaderboard.length === 0 ? (
+                    <p className="text-sm text-slate-500">
+                      Waiting for participants to join via link, code, or QR...
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                      {state.leaderboard.map((p) => (
+                        <div
+                          key={p.pid}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                p.online ? 'bg-emerald-500' : 'bg-slate-300'
+                              }`}
+                              title={p.online ? 'Online' : 'Offline'}
+                            />
+                            <span>{p.avatar}</span>
+                            <span className="text-sm font-semibold text-slate-800 truncate">{p.name}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => socketRef.current?.emit('host:kick', { pid: p.pid })}
+                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                            title="Kick player"
+                          >
+                            <UserX className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col items-center justify-center text-center space-y-3">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Scan to Join
+                </div>
+                <img
+                  src={`/api/qr.svg?text=${encodeURIComponent(joinUrl)}`}
+                  alt="QR code to join live quiz"
+                  className="w-52 h-52 rounded-xl border border-slate-100"
+                />
+                <div className="font-mono text-xs text-slate-500 break-all">{joinUrl}</div>
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col items-center justify-center text-center space-y-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Scan to Join
+            {showLobbyQuestions && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
+                <h3 className="font-display font-bold text-slate-900">
+                  Question Preview ({state.questions.length})
+                </h3>
+                <div className="space-y-2.5">
+                  {state.questions.map((q, qi) => (
+                    <div key={qi} className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5 text-xs">
+                      <div className="font-bold text-slate-900">
+                        Q{qi + 1}. {q.q}
+                        {q.time ? <span className="ml-2 text-[#2e3890]">({q.time}s)</span> : null}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {q.options.map((o, oi) => (
+                          <span
+                            key={oi}
+                            className={`px-2 py-0.5 rounded border ${
+                              q.answer === oi
+                                ? 'bg-emerald-100 border-emerald-300 text-emerald-900 font-bold'
+                                : 'bg-white border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {LETTERS[oi]}. {o}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
-              <img
-                src={`/api/qr.svg?text=${encodeURIComponent(joinUrl)}`}
-                alt="QR code to join live quiz"
-                className="w-52 h-52 rounded-xl border border-slate-100"
-              />
-              <div className="font-mono text-xs text-slate-500 break-all">{joinUrl}</div>
-            </div>
+            )}
           </div>
         )}
 
@@ -405,25 +765,51 @@ export const HostLivePage: React.FC = () => {
                 </div>
               </div>
 
+              {state.question?.image && (
+                <img
+                  src={state.question.image}
+                  alt="Question visual"
+                  className="max-h-60 rounded-xl border border-slate-200 object-contain"
+                />
+              )}
+
+              {state.phase !== 'countdown' && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-semibold text-slate-600">
+                    <span>
+                      Attempted: <strong className="text-slate-900">{currentAttempted}</strong> / {state.players} ({currentProgressPct}%) ·{' '}
+                      Not Attempted: <strong className="text-slate-900">{Math.max(0, state.players - currentAttempted)}</strong> ·{' '}
+                      Correct: <strong className="text-emerald-700">{currentCorrect}</strong> ({currentAccuracy}% accuracy)
+                    </span>
+                    <span>{state.online} online</span>
+                  </div>
+                  <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#2e3890] transition-all"
+                      style={{ width: `${currentProgressPct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {state.question && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {state.question.options.map((opt, oi) => {
                     const count = state.dist?.[oi] ?? 0;
-                    const totalAttempted = state.attempted || 0;
-                    const pct = totalAttempted > 0 ? Math.round((count / totalAttempted) * 100) : 0;
+                    const pct = currentAttempted > 0 ? Math.round((count / currentAttempted) * 100) : 0;
                     const isCorrect = state.answer === oi;
                     return (
                       <div
                         key={oi}
                         className={`p-3.5 rounded-xl border space-y-2 ${
-                          state.phase === 'reveal' && isCorrect
+                          isCorrect
                             ? 'border-emerald-400 bg-emerald-50'
                             : 'border-slate-200 bg-slate-50'
                         }`}
                       >
                         <div className="flex items-center justify-between text-sm font-semibold text-slate-900">
                           <span>
-                            {LETTERS[oi]}. {opt}
+                            {LETTERS[oi]}. {opt} {isCorrect ? '✓' : ''}
                           </span>
                           <span className="font-mono text-xs tabular-nums">
                             {count} ({pct}%)
@@ -442,65 +828,198 @@ export const HostLivePage: React.FC = () => {
                   })}
                 </div>
               )}
+
+              {currentExplanation && state.phase === 'reveal' && (
+                <div className="px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                  <strong>Explanation:</strong> {currentExplanation}
+                </div>
+              )}
             </div>
 
-            {state.current && (
-              <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-                <div className="flex items-center gap-2">
+            {/* 3-Tab Live Inspector */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setAttemptTab('attempted')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                      attemptTab === 'attempted'
+                    onClick={() => setInspectorTab('attempts')}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                      inspectorTab === 'attempts'
                         ? 'bg-[#2e3890] text-white'
-                        : 'bg-slate-100 text-slate-700'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
-                    Attempted ({state.current.attempts.length})
+                    Live Attempts ({state.current?.attempts.length || 0})
                   </button>
                   <button
                     type="button"
-                    onClick={() => setAttemptTab('pending')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                      attemptTab === 'pending'
+                    onClick={() => setInspectorTab('leaderboard')}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                      inspectorTab === 'leaderboard'
                         ? 'bg-[#2e3890] text-white'
-                        : 'bg-slate-100 text-slate-700'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
-                    Not Attempted ({state.current.notAttempted.length})
+                    Live Leaderboard ({state.leaderboard.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorTab('questions')}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                      inspectorTab === 'questions'
+                        ? 'bg-[#2e3890] text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    Question Breakdown ({state.questions.length})
                   </button>
                 </div>
 
-                {attemptTab === 'attempted' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
-                    {state.current.attempts.map((a) => (
-                      <div
-                        key={a.pid}
-                        className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200"
-                      >
-                        <span className="font-semibold text-slate-800 truncate">
-                          {a.avatar} {a.name}
-                        </span>
-                        <span className={a.ok ? 'text-emerald-700 font-bold' : 'text-rose-600 font-bold'}>
-                          {LETTERS[a.c]} {a.ok ? `+${a.pts}` : '✗'} ({(a.ms / 1000).toFixed(1)}s)
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    {state.current.notAttempted.map((p) => (
-                      <span
-                        key={p.pid}
-                        className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 font-medium"
-                      >
-                        {p.avatar} {p.name}
-                      </span>
-                    ))}
+                {inspectorTab !== 'questions' && (
+                  <div className="relative w-full sm:w-56">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search participant..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                    />
                   </div>
                 )}
               </div>
-            )}
+
+              {inspectorTab === 'attempts' && state.current && (
+                <div className="space-y-4">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAttemptSubTab('attempted')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        attemptSubTab === 'attempted'
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      Attempted ({filteredAttempts.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAttemptSubTab('pending')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        attemptSubTab === 'pending'
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      Not Attempted ({filteredNotAttempted.length})
+                    </button>
+                  </div>
+
+                  {attemptSubTab === 'attempted' ? (
+                    filteredAttempts.length === 0 ? (
+                      <p className="text-xs text-slate-500">No attempts recorded yet for this question.</p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+                        {filteredAttempts.map((a) => (
+                          <div
+                            key={a.pid}
+                            className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200"
+                          >
+                            <span className="font-semibold text-slate-800 truncate">
+                              {a.avatar} {a.name}
+                            </span>
+                            <span className={a.ok ? 'text-emerald-700 font-bold' : 'text-rose-600 font-bold'}>
+                              {LETTERS[a.c]} {a.ok ? `+${a.pts}` : '✗'} ({(a.ms / 1000).toFixed(1)}s)
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  ) : (
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      {filteredNotAttempted.map((p) => (
+                        <span
+                          key={p.pid}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 font-medium"
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              p.online ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          {p.avatar} {p.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {inspectorTab === 'leaderboard' && (
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 font-bold uppercase text-slate-500">
+                        <th className="py-2.5 px-3">Rank</th>
+                        <th className="py-2.5 px-3">Player</th>
+                        <th className="py-2.5 px-3 text-right">Correct</th>
+                        <th className="py-2.5 px-3 text-right">Attempted</th>
+                        <th className="py-2.5 px-3 text-right">Time</th>
+                        <th className="py-2.5 px-3 text-right">Score</th>
+                        <th className="py-2.5 px-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredLeaderboard.map((row) => (
+                        <tr key={row.pid}>
+                          <td className="py-2.5 px-3 font-bold tabular-nums">#{row.rank}</td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-900">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className={`w-2 h-2 rounded-full ${
+                                  row.online ? 'bg-emerald-500' : 'bg-slate-300'
+                                }`}
+                              />
+                              {row.avatar} {row.name}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums">{row.correct}</td>
+                          <td className="py-2.5 px-3 text-right tabular-nums">{row.answered}</td>
+                          <td className="py-2.5 px-3 text-right tabular-nums text-slate-500">
+                            {((row.totalMs || 0) / 1000).toFixed(1)}s
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-[#2e3890] tabular-nums">
+                            {row.score.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => socketRef.current?.emit('host:kick', { pid: row.pid })}
+                              className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                              title="Remove player"
+                            >
+                              <UserX className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {inspectorTab === 'questions' && (
+                <QuestionBreakdownTable
+                  questions={state.questions}
+                  perQuestion={state.perQuestion}
+                  currentQ={state.qIndex}
+                  inspectedQ={inspectedQ}
+                  onInspect={inspectQuestionAttempts}
+                  onCloseInspect={() => setInspectedQ(null)}
+                />
+              )}
+            </div>
           </div>
         )}
 
@@ -565,6 +1084,14 @@ export const HostLivePage: React.FC = () => {
                   >
                     <RotateCcw className="w-4 h-4" /> Reset Lobby
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteRuntimeSession()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" /> Close
+                  </button>
                 </div>
               </div>
 
@@ -588,45 +1115,191 @@ export const HostLivePage: React.FC = () => {
                         {p.score.toLocaleString()} pts
                       </div>
                       <div className="text-xs text-slate-600">
-                        {p.correct}/{state.total} correct
+                        {p.correct}/{state.total} correct · {((p.totalMs || 0) / 1000).toFixed(1)}s
                       </div>
                     </div>
                   ))}
                 </div>
               )}
 
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                <table className="w-full text-left border-collapse text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase text-slate-500">
-                      <th className="py-3 px-4">Rank</th>
-                      <th className="py-3 px-4">Player</th>
-                      <th className="py-3 px-4 text-right">Correct</th>
-                      <th className="py-3 px-4 text-right">Score</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {state.leaderboard.map((row) => (
-                      <tr key={row.pid}>
-                        <td className="py-3 px-4 font-bold tabular-nums">#{row.rank}</td>
-                        <td className="py-3 px-4 font-semibold text-slate-900">
-                          {row.avatar} {row.name}
-                        </td>
-                        <td className="py-3 px-4 text-right tabular-nums text-slate-600">
-                          {row.correct}/{row.answered}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-[#2e3890] tabular-nums">
-                          {row.score.toLocaleString()}
-                        </td>
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="font-display font-bold text-slate-900">
+                    All Participants ({state.leaderboard.length})
+                  </h3>
+                  <div className="relative w-full sm:w-56">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search participant..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase text-slate-500">
+                        <th className="py-3 px-4">Rank</th>
+                        <th className="py-3 px-4">Player</th>
+                        <th className="py-3 px-4 text-right">Correct</th>
+                        <th className="py-3 px-4 text-right">Attempted</th>
+                        <th className="py-3 px-4 text-right">Time</th>
+                        <th className="py-3 px-4 text-right">Score</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredLeaderboard.map((row) => (
+                        <tr key={row.pid}>
+                          <td className="py-3 px-4 font-bold tabular-nums">#{row.rank}</td>
+                          <td className="py-3 px-4 font-semibold text-slate-900">
+                            {row.avatar} {row.name}
+                          </td>
+                          <td className="py-3 px-4 text-right tabular-nums text-slate-600">
+                            {row.correct}/{state.total}
+                          </td>
+                          <td className="py-3 px-4 text-right tabular-nums text-slate-600">
+                            {row.answered}
+                          </td>
+                          <td className="py-3 px-4 text-right tabular-nums text-slate-500">
+                            {((row.totalMs || 0) / 1000).toFixed(1)}s
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-bold text-[#2e3890] tabular-nums">
+                            {row.score.toLocaleString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+              <h3 className="font-display font-bold text-slate-900">
+                Question-by-Question Review (Click a question to inspect participant answers)
+              </h3>
+              <QuestionBreakdownTable
+                questions={state.questions}
+                perQuestion={state.perQuestion}
+                currentQ={state.total}
+                inspectedQ={inspectedQ}
+                onInspect={inspectQuestionAttempts}
+                onCloseInspect={() => setInspectedQ(null)}
+              />
             </div>
           </div>
         )}
       </main>
+    </div>
+  );
+};
+
+const QuestionBreakdownTable: React.FC<{
+  questions: QuizQuestion[];
+  perQuestion?: Array<{ attempted: number; correct: number }>;
+  currentQ: number;
+  inspectedQ: PastQuestionInspection | null;
+  onInspect: (qIndex: number) => void;
+  onCloseInspect: () => void;
+}> = ({ questions, perQuestion, currentQ, inspectedQ, onInspect, onCloseInspect }) => {
+  return (
+    <div className="space-y-4">
+      <div className="overflow-x-auto border border-slate-200 rounded-xl">
+        <table className="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr className="border-b border-slate-200 bg-slate-50 font-bold uppercase text-slate-500">
+              <th className="py-2.5 px-3">Q#</th>
+              <th className="py-2.5 px-3">Question</th>
+              <th className="py-2.5 px-3 text-right">Attempted</th>
+              <th className="py-2.5 px-3 text-right">Correct</th>
+              <th className="py-2.5 px-3 text-right">Accuracy</th>
+              <th className="py-2.5 px-3 text-right">Inspect</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {questions.map((q, qi) => {
+              const stat = perQuestion?.[qi] || { attempted: 0, correct: 0 };
+              const acc = stat.attempted > 0 ? Math.round((stat.correct / stat.attempted) * 100) : 0;
+              return (
+                <tr
+                  key={qi}
+                  className={qi === currentQ ? 'bg-[#2e3890]/5 font-semibold' : ''}
+                >
+                  <td className="py-2.5 px-3 font-mono font-bold text-slate-600">Q{qi + 1}</td>
+                  <td className="py-2.5 px-3 text-slate-900 max-w-md truncate">{q.q}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums">{stat.attempted}</td>
+                  <td className="py-2.5 px-3 text-right tabular-nums text-emerald-700 font-semibold">
+                    {stat.correct}
+                  </td>
+                  <td className="py-2.5 px-3 text-right tabular-nums">{acc}%</td>
+                  <td className="py-2.5 px-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onInspect(qi)}
+                      className="text-[#2e3890] font-semibold hover:underline cursor-pointer"
+                    >
+                      View Answers
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {inspectedQ && (
+        <div className="border border-[#2e3890]/25 bg-slate-50 rounded-xl p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold uppercase text-[#2e3890]">
+                Question {inspectedQ.qIndex + 1} Details
+              </div>
+              <div className="font-semibold text-sm text-slate-900 mt-0.5">
+                {inspectedQ.question.q}
+              </div>
+              <div className="text-xs text-emerald-800 font-semibold mt-1">
+                Answer Key: {LETTERS[inspectedQ.question.answer]}.{' '}
+                {inspectedQ.question.options[inspectedQ.question.answer]}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onCloseInspect}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+            {inspectedQ.attempts.map((a) => (
+              <div
+                key={a.pid}
+                className="flex items-center justify-between px-3 py-2 rounded-lg bg-white border border-slate-200"
+              >
+                <span className="font-semibold text-slate-800 truncate">
+                  {a.avatar} {a.name}
+                </span>
+                <span className={a.ok ? 'text-emerald-700 font-bold' : 'text-rose-600 font-bold'}>
+                  {LETTERS[a.c]} {a.ok ? `+${a.pts}` : '✗'} ({(a.ms / 1000).toFixed(1)}s)
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {inspectedQ.notAttempted.length > 0 && (
+            <div className="text-xs text-slate-600">
+              <span className="font-semibold">Did not attempt ({inspectedQ.notAttempted.length}):</span>{' '}
+              {inspectedQ.notAttempted.map((p) => p.name).join(', ')}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

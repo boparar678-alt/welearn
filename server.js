@@ -664,7 +664,6 @@ function topList(quiz, n) {
     name: x.p.name,
     avatar: x.p.avatar || AVATARS[0],
     score: x.p.score,
-    correct: x.p.correct,
   }));
 }
 
@@ -709,12 +708,10 @@ function publicState(quiz) {
   if (quiz.status === 'running' && quiz.current >= 0) {
     const q = quiz.questions[quiz.current];
     s.question = { text: q.q, options: q.options, image: q.image, time: qTime(quiz, quiz.current) };
+    s.top = topList(quiz, 10);
     if (quiz.phase === 'reveal') {
-      const d = distribution(quiz, quiz.current);
       s.answer = q.answer;
       s.explanation = q.explanation;
-      s.dist = d.dist; s.attempted = d.attempted; s.correctCount = d.correct;
-      s.top = topList(quiz, 10);
       s.nextIsLast = quiz.current + 1 >= quiz.questions.length;
     }
   }
@@ -732,10 +729,9 @@ function personal(quiz, pid) {
     name: p.name,
     avatar: p.avatar || AVATARS[0],
     score: p.score,
-    correct: p.correct,
     answered: Object.keys(p.answers).length,
     qIndex: quiz.current,
-    rank: revealOk ? ranked(quiz).rankOf.get(pid) : null,
+    rank: ranked(quiz).rankOf.get(pid) || null,
     players: playerCount(quiz),
     answer: a ? { c: a.c, ok: revealOk ? a.ok : undefined, pts: revealOk ? a.pts : undefined } : null,
   };
@@ -765,6 +761,7 @@ function hostState(quiz) {
       score: x.p.score,
       correct: x.p.correct,
       answered: Object.keys(x.p.answers).length,
+      totalMs: x.p.totalMs || 0,
       online: x.p.online > 0,
     })),
   };
@@ -772,6 +769,7 @@ function hostState(quiz) {
     const q = quiz.questions[quiz.current];
     const d = distribution(quiz, quiz.current);
     s.answer = q.answer;
+    s.explanation = q.explanation || '';
     s.dist = d.dist; s.attempted = d.attempted; s.correctCount = d.correct;
     s.current = attemptsFor(quiz, quiz.current);
   }
@@ -793,7 +791,12 @@ function tickDirty(quiz) {
   r.tickTimer = setTimeout(() => {
     r.tickTimer = null;
     const t = { players: playerCount(quiz) };
-    if (quiz.status === 'running' && quiz.phase === 'question') t.answered = distribution(quiz, quiz.current).attempted;
+    if (quiz.status === 'running') {
+      t.top = topList(quiz, 10);
+      if (quiz.phase === 'question' && quiz.current >= 0) {
+        t.answered = distribution(quiz, quiz.current).attempted;
+      }
+    }
     io.to('play:' + quiz.id).emit('tick', t);
   }, 1000);
 }
@@ -1444,6 +1447,10 @@ app.post('/api/data/live-scores', requireAuth, async (req, res) => {
     if (appDb.scoreEntries[entryId]) {
       return res.json({ item: appDb.scoreEntries[entryId] });
     }
+    const runtimeQuiz = Object.values(quizzes).find((q) => q.runId === safeRun);
+    const runtimePlayer = runtimeQuiz
+      ? Object.values(runtimeQuiz.players || {}).find((p) => p.uid === req.user.uid)
+      : null;
     const period = getCurrentPeriodIST();
     const entry = {
       id: entryId,
@@ -1452,10 +1459,10 @@ app.post('/api/data/live-scores', requireAuth, async (req, res) => {
       avatar: req.user.avatar.slice(0, 16),
       sourceType: 'live_quiz',
       sourceId: safeRun,
-      sourceTitle: String(b.quizTitle || 'Live Quiz').trim().slice(0, 160),
-      points: clampInt(b.score, 0, 200000, 0),
-      correctCount: clampInt(b.correctCount, 0, 500, 0),
-      totalQuestions: clampInt(b.totalQuestions, 1, 500, 1),
+      sourceTitle: String((runtimeQuiz && runtimeQuiz.title) || b.quizTitle || 'Live Quiz').trim().slice(0, 160),
+      points: clampInt(runtimePlayer ? runtimePlayer.score : b.score, 0, 200000, 0),
+      correctCount: clampInt(runtimePlayer ? runtimePlayer.correct : b.correctCount, 0, 500, 0),
+      totalQuestions: clampInt(runtimeQuiz ? runtimeQuiz.questions.length : b.totalQuestions, 1, 500, 1),
       quarterKey: period.quarterKey,
       fyKey: period.fyKey,
       awardedAt: Date.now(),
@@ -1468,14 +1475,30 @@ app.post('/api/data/live-scores', requireAuth, async (req, res) => {
   }
 });
 
+function sanitizeLiveQuizForViewer(lq, user) {
+  if (user.role === 'admin' || lq.createdBy === user.uid) {
+    return lq;
+  }
+  return {
+    ...lq,
+    questions: (lq.questions || []).map(() => ({ q: '', options: [], answer: -1 })),
+  };
+}
+
 app.get('/api/data/live-quizzes', requireAuth, (req, res) => {
   const onlyActive = req.query.active === '1';
-  if (!onlyActive && req.user.role !== 'host' && req.user.role !== 'admin') {
+  const isHostOrAdmin = req.user.role === 'host' || req.user.role === 'admin';
+  if (!onlyActive && !isHostOrAdmin) {
     return res.status(403).json({ error: 'Host or Admin permissions are required.' });
   }
-  const items = Object.values(appDb.liveQuizzes).filter((lq) =>
-    onlyActive ? lq.status === 'lobby' || lq.status === 'running' : true
-  );
+  const items = Object.values(appDb.liveQuizzes)
+    .filter((lq) => {
+      const isActive = lq.status === 'lobby' || lq.status === 'running';
+      if (onlyActive) return isActive;
+      if (req.user.role === 'admin') return true;
+      return lq.createdBy === req.user.uid || isActive;
+    })
+    .map((lq) => sanitizeLiveQuizForViewer(lq, req.user));
   res.json({ items });
 });
 
@@ -1578,22 +1601,54 @@ app.post('/api/data/live-runs', requireHost, async (req, res) => {
     const b = req.body || {};
     const safeRunId = String(b.runId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
     if (!safeRunId) return res.status(400).json({ error: 'Invalid runId.' });
+    const runtimeQuiz = Object.values(quizzes).find((q) => q.runId === safeRunId);
+    const savedLq = b.liveQuizId ? appDb.liveQuizzes[b.liveQuizId] : null;
+    if (
+      req.user.role !== 'admin' &&
+      runtimeQuiz &&
+      runtimeQuiz.hostUid !== req.user.uid
+    ) {
+      return res.status(403).json({ error: 'Only the session host or an admin can record this run.' });
+    }
+    if (
+      req.user.role !== 'admin' &&
+      !runtimeQuiz &&
+      savedLq &&
+      savedLq.createdBy !== req.user.uid
+    ) {
+      return res.status(403).json({ error: 'Only the quiz owner or an admin can record this run.' });
+    }
     const period = getCurrentPeriodIST();
-    const standings = Array.isArray(b.standings) ? b.standings.slice(0, 500) : [];
-    const totalQuestions = clampInt(b.totalQuestions, 1, 500, 1);
-    const title = String(b.title || 'Live Quiz').trim().slice(0, 150);
+    const standings = runtimeQuiz
+      ? ranked(runtimeQuiz).list.slice(0, 500).map((x, i) => ({
+          rank: i + 1,
+          uid: x.p.uid || '',
+          name: x.p.name,
+          avatar: x.p.avatar || AVATARS[0],
+          score: x.p.score,
+          correct: x.p.correct,
+          answered: Object.keys(x.p.answers || {}).length,
+        }))
+      : (Array.isArray(b.standings) ? b.standings.slice(0, 500) : []);
+    const totalQuestions = runtimeQuiz
+      ? runtimeQuiz.questions.length
+      : clampInt(b.totalQuestions, 1, 500, 1);
+    const title = String((runtimeQuiz && runtimeQuiz.title) || b.title || 'Live Quiz').trim().slice(0, 150);
+    const countsTowardLeaderboard = runtimeQuiz
+      ? runtimeQuiz.settings.countsTowardLeaderboard !== false
+      : Boolean(b.countsTowardLeaderboard);
     const writes = [];
 
     if (!appDb.liveQuizRuns[safeRunId]) {
       const runRecord = {
         id: safeRunId,
-        liveQuizId: String(b.liveQuizId || '').slice(0, 128),
-        code: String(b.code || '').slice(0, 12),
+        liveQuizId: String((runtimeQuiz && runtimeQuiz.liveQuizId) || b.liveQuizId || '').slice(0, 128),
+        code: String((runtimeQuiz && runtimeQuiz.code) || b.code || '').slice(0, 12),
         title,
-        countsTowardLeaderboard: Boolean(b.countsTowardLeaderboard),
+        countsTowardLeaderboard,
         quarterKey: period.quarterKey,
         fyKey: period.fyKey,
-        hostUid: req.user.uid,
+        hostUid: (runtimeQuiz && runtimeQuiz.hostUid) || req.user.uid,
         playerCount: standings.length,
         standings,
         endedAt: Date.now(),
@@ -1601,7 +1656,7 @@ app.post('/api/data/live-runs', requireHost, async (req, res) => {
       writes.push(persistRecord('liveQuizRuns', safeRunId, runRecord));
     }
 
-    if (b.countsTowardLeaderboard) {
+    if (countsTowardLeaderboard) {
       for (const s of standings) {
         if (!s || !s.uid || Number(s.answered || 0) <= 0) continue;
         const entryId = `lq_${safeRunId}_${s.uid}`.slice(0, 128);
@@ -1780,13 +1835,23 @@ function hostQuiz(req, res) {
 app.post('/api/quizzes', requireHost, (req, res) => {
   try {
     const b = req.body || {};
+    const liveQuizId = typeof b.liveQuizId === 'string' ? b.liveQuizId.trim().slice(0, 128) : '';
+    if (liveQuizId) {
+      const savedLq = appDb.liveQuizzes[liveQuizId];
+      if (!savedLq) {
+        return res.status(404).json({ error: 'Saved live quiz not found.' });
+      }
+      if (req.user.role !== 'admin' && savedLq.createdBy !== req.user.uid) {
+        return res.status(403).json({ error: 'You can only host live quizzes you created.' });
+      }
+    }
     const questions = cleanQuestions(b.questions);
     const id = rid(8);
     const quiz = {
       id,
       code: newCode(),
       hostKey: rid(16),
-      liveQuizId: typeof b.liveQuizId === 'string' ? b.liveQuizId.trim().slice(0, 128) : '',
+      liveQuizId,
       hostUid: req.user.uid,
       title: String(b.title || 'Untitled Quiz').trim().slice(0, 150) || 'Untitled Quiz',
       settings: cleanSettings(b),
