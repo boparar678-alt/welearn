@@ -159,6 +159,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await rejectUnauthorizedUser(cred.user);
       }
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Domain not authorized for sign-in (${host}). Ask an admin to add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Sign in failed.';
       setAuthError(msg);
     }
