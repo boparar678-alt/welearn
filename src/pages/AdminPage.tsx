@@ -6,15 +6,18 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  KeyRound,
   Plus,
   Radio,
   RotateCcw,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   Video,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { apiFetch } from '../lib/apiClient';
 import {
   allowVideoQuizRetake,
   createCourse,
@@ -23,7 +26,10 @@ import {
   deleteCourse,
   deleteLiveQuiz,
   deleteVideo,
+  exportServerBackup,
   fetchUsersForAdmin,
+  importServerBackup,
+  resetUserPasswordByAdmin,
   saveVideoQuiz,
   subscribeCourses,
   subscribeLiveQuizzes,
@@ -38,7 +44,6 @@ import {
 } from '../lib/dbService';
 import { parseFile, parseText } from '../lib/parseQuestions';
 import {
-  BOOTSTRAPPED_ADMIN_EMAILS,
   type Course,
   type CourseVideo,
   type LiveQuiz,
@@ -59,7 +64,7 @@ const BLANK_QUESTION = (): QuizQuestion => ({
 });
 
 export const AdminPage: React.FC = () => {
-  const { firebaseUser, profile, isAdmin, isHost, getIdToken } = useAuth();
+  const { user, isAdmin, isHost } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
@@ -87,10 +92,6 @@ export const AdminPage: React.FC = () => {
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const isBootstrapped = Boolean(
-    profile?.email && BOOTSTRAPPED_ADMIN_EMAILS.includes(profile.email.toLowerCase())
-  );
-
   useEffect(() => {
     if (!isHost) return;
     const unsubs = [
@@ -101,7 +102,7 @@ export const AdminPage: React.FC = () => {
       subscribeScoreEntries(setScoreEntries),
       subscribePublicProfiles(setPublicProfiles),
     ];
-    if (isAdmin && isBootstrapped) {
+    if (isAdmin) {
       fetchUsersForAdmin()
         .then((list) => {
           const map: Record<string, string> = {};
@@ -113,7 +114,7 @@ export const AdminPage: React.FC = () => {
         });
     }
     return () => unsubs.forEach((u) => u());
-  }, [isHost, isAdmin, isBootstrapped]);
+  }, [isHost, isAdmin]);
 
   /* ---------------- Live Quiz Builder State ---------------- */
   const [editingLiveId, setEditingLiveId] = useState<string | undefined>(undefined);
@@ -157,6 +158,8 @@ export const AdminPage: React.FC = () => {
   const [confirmRetakeId, setConfirmRetakeId] = useState<string | null>(null);
   const [confirmDeleteCourseId, setConfirmDeleteCourseId] = useState<string | null>(null);
   const [confirmDeleteLiveId, setConfirmDeleteLiveId] = useState<string | null>(null);
+  const [resetPwdUid, setResetPwdUid] = useState<string | null>(null);
+  const [resetPwdValue, setResetPwdValue] = useState('');
 
   useEffect(() => {
     if (!videoCourseId && courses.length > 0) setVideoCourseId(courses[0].id);
@@ -254,12 +257,12 @@ export const AdminPage: React.FC = () => {
 
   async function handleSaveLiveQuiz(e: React.FormEvent) {
     e.preventDefault();
-    if (!firebaseUser) return;
+    if (!user) return;
     setLiveSaving(true);
     try {
       const qs = validateQuestions(liveQuestions);
       if (!liveTitle.trim()) throw new Error('Enter a live quiz title.');
-      await createOrUpdateLiveQuiz(firebaseUser.uid, {
+      await createOrUpdateLiveQuiz(user.uid, {
         id: editingLiveId,
         title: liveTitle,
         defaultTime: liveDefaultTime,
@@ -283,25 +286,24 @@ export const AdminPage: React.FC = () => {
 
   async function handleLaunchLiveQuiz(lq: LiveQuiz) {
     try {
-      const idToken = await getIdToken();
-      const res = await fetch('/api/quizzes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          idToken,
-          liveQuizId: lq.id,
-          title: lq.title,
-          defaultTime: lq.defaultTime,
-          revealTime: lq.revealTime,
-          speedBonus: lq.speedBonus,
-          shuffleQuestions: lq.shuffleQuestions,
-          countsTowardLeaderboard: lq.countsTowardLeaderboard,
-          questions: lq.questions,
-        }),
-      });
-      const data = (await res.json()) as { id?: string; code?: string; hostKey?: string; error?: string };
-      if (!res.ok || !data.id || !data.code || !data.hostKey) {
-        throw new Error(data.error || 'Failed to start live session.');
+      const data = await apiFetch<{ id?: string; code?: string; hostKey?: string }>(
+        '/api/quizzes',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            liveQuizId: lq.id,
+            title: lq.title,
+            defaultTime: lq.defaultTime,
+            revealTime: lq.revealTime,
+            speedBonus: lq.speedBonus,
+            shuffleQuestions: lq.shuffleQuestions,
+            countsTowardLeaderboard: lq.countsTowardLeaderboard,
+            questions: lq.questions,
+          }),
+        }
+      );
+      if (!data.id || !data.code || !data.hostKey) {
+        throw new Error('Failed to start live session.');
       }
       sessionStorage.setItem(`welearn_host_key_${data.id}`, data.hostKey);
       await updateLiveQuizSession(lq.id, {
@@ -318,7 +320,7 @@ export const AdminPage: React.FC = () => {
   /* ---------------- Course / Video / VideoQuiz Handlers ---------------- */
   async function handleSaveCourse(e: React.FormEvent) {
     e.preventDefault();
-    if (!firebaseUser) return;
+    if (!user) return;
     try {
       if (!courseTitle.trim()) throw new Error('Course title is required.');
       if (editingCourseId) {
@@ -331,7 +333,7 @@ export const AdminPage: React.FC = () => {
         });
         notify('Course updated.');
       } else {
-        const newId = await createCourse(firebaseUser.uid, {
+        const newId = await createCourse(user.uid, {
           title: courseTitle,
           description: courseDesc,
           category: courseCat,
@@ -351,7 +353,7 @@ export const AdminPage: React.FC = () => {
 
   async function handleSaveVideo(e: React.FormEvent) {
     e.preventDefault();
-    if (!firebaseUser) return;
+    if (!user) return;
     try {
       if (!videoCourseId) throw new Error('Select a course first.');
       if (!videoTitle.trim() || !videoUrl.trim()) throw new Error('Video title and URL are required.');
@@ -367,7 +369,7 @@ export const AdminPage: React.FC = () => {
         });
         notify('Video lesson updated.');
       } else {
-        const newVid = await createVideo(firebaseUser.uid, {
+        const newVid = await createVideo(user.uid, {
           courseId: videoCourseId,
           title: videoTitle,
           description: videoDesc,
@@ -415,12 +417,12 @@ export const AdminPage: React.FC = () => {
 
   async function handleSaveVideoQuiz(e: React.FormEvent) {
     e.preventDefault();
-    if (!firebaseUser) return;
+    if (!user) return;
     try {
       const targetVideo = videos.find((v) => v.id === quizTargetVideoId);
       if (!targetVideo) throw new Error('Select a target video lesson.');
       const qs = validateQuestions(vqQuestions);
-      await saveVideoQuiz(firebaseUser.uid, {
+      await saveVideoQuiz(user.uid, {
         existingQuizId: targetVideo.quizId || undefined,
         courseId: targetVideo.courseId,
         videoId: targetVideo.id,
@@ -437,16 +439,16 @@ export const AdminPage: React.FC = () => {
   }
 
   async function handleSeedDemoCourse() {
-    if (!firebaseUser) return;
+    if (!user) return;
     try {
-      const cid = await createCourse(firebaseUser.uid, {
+      const cid = await createCourse(user.uid, {
         title: 'Aspira Diagnostic Lab Essentials',
         description: 'Core sample handling, pre-analytical quality checks, and rapid turnaround workflow.',
         category: 'Diagnostics',
         published: true,
         orderIndex: courses.length + 1,
       });
-      const vid = await createVideo(firebaseUser.uid, {
+      const vid = await createVideo(user.uid, {
         courseId: cid,
         title: 'Pre-Analytical Sample Collection Standards',
         description: 'Watch this short walkthrough on barcode verification, tube inversion, and cold-chain handling.',
@@ -455,7 +457,7 @@ export const AdminPage: React.FC = () => {
         orderIndex: 1,
         published: true,
       });
-      await saveVideoQuiz(firebaseUser.uid, {
+      await saveVideoQuiz(user.uid, {
         courseId: cid,
         videoId: vid,
         title: 'Pre-Analytical Standards Check',
@@ -490,6 +492,39 @@ export const AdminPage: React.FC = () => {
       notify('Sample training course, video lesson, and post-video quiz published!');
     } catch (err) {
       fail(err);
+    }
+  }
+
+  async function handleExportBackup() {
+    try {
+      const jsonText = await exportServerBackup();
+      const blob = new Blob([jsonText], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `welearn-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify('Backup exported.');
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  async function handleImportBackup(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      await importServerBackup(parsed);
+      notify('Backup restored cleanly.');
+    } catch (err) {
+      fail(err);
+    } finally {
+      e.target.value = '';
     }
   }
 
@@ -541,14 +576,34 @@ export const AdminPage: React.FC = () => {
           </p>
         </div>
         {isAdmin && (
-          <button
-            type="button"
-            onClick={() => void handleSeedDemoCourse()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer self-start sm:self-auto"
-          >
-            <Sparkles className="w-4 h-4 text-[#e71d2e]" />
-            Seed Sample Course &amp; Quiz
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => void handleSeedDemoCourse()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4 text-[#e71d2e]" />
+              Seed Sample Course &amp; Quiz
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportBackup()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-[#2e3890]" />
+              Export Backup
+            </button>
+            <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer">
+              <Upload className="w-4 h-4 text-slate-700" />
+              Restore Backup
+              <input
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => void handleImportBackup(e)}
+                className="sr-only"
+              />
+            </label>
+          </div>
         )}
       </div>
 
@@ -629,7 +684,7 @@ export const AdminPage: React.FC = () => {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {liveQuizzes.map((lq) => {
-                  const canManage = isAdmin || lq.createdBy === firebaseUser?.uid;
+                  const canManage = isAdmin || lq.createdBy === user?.uid;
                   return (
                     <div
                       key={lq.id}
@@ -1347,6 +1402,7 @@ export const AdminPage: React.FC = () => {
                   <th className="py-3 px-4">Department</th>
                   <th className="py-3 px-4">Role</th>
                   <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Password</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1364,11 +1420,11 @@ export const AdminPage: React.FC = () => {
                     <td className="py-3 px-4">
                       <select
                         value={u.role}
-                        disabled={u.uid === firebaseUser?.uid}
+                        disabled={u.uid === user?.uid}
                         onChange={(e) => {
-                          if (!firebaseUser) return;
+                          if (!user) return;
                           const nextRole = e.target.value as UserRole;
-                          void updateUserRoleAndStatus(firebaseUser.uid, u.uid, nextRole, u.disabled)
+                          void updateUserRoleAndStatus(user.uid, u.uid, nextRole, u.disabled)
                             .then(() => notify(`Updated ${u.displayName} role to ${nextRole}.`))
                             .catch(fail);
                         }}
@@ -1382,10 +1438,10 @@ export const AdminPage: React.FC = () => {
                     <td className="py-3 px-4">
                       <button
                         type="button"
-                        disabled={u.uid === firebaseUser?.uid}
+                        disabled={u.uid === user?.uid}
                         onClick={() => {
-                          if (!firebaseUser) return;
-                          void updateUserRoleAndStatus(firebaseUser.uid, u.uid, u.role, !u.disabled)
+                          if (!user) return;
+                          void updateUserRoleAndStatus(user.uid, u.uid, u.role, !u.disabled)
                             .then(() =>
                               notify(`${u.displayName} ${!u.disabled ? 'disabled' : 're-enabled'}.`)
                             )
@@ -1399,6 +1455,57 @@ export const AdminPage: React.FC = () => {
                       >
                         {u.disabled ? 'Disabled' : 'Active'}
                       </button>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      {resetPwdUid === u.uid ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <input
+                            type="password"
+                            minLength={6}
+                            maxLength={128}
+                            value={resetPwdValue}
+                            onChange={(e) => setResetPwdValue(e.target.value)}
+                            placeholder="Temp password"
+                            className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void resetUserPasswordByAdmin(u.uid, resetPwdValue)
+                                .then(() => {
+                                  setResetPwdUid(null);
+                                  setResetPwdValue('');
+                                  notify(`Password reset for ${u.displayName}.`);
+                                })
+                                .catch(fail);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[#2e3890] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetPwdUid(null);
+                              setResetPwdValue('');
+                            }}
+                            className="px-2 py-1 text-xs text-slate-500 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetPwdUid(u.uid);
+                            setResetPwdValue('');
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#2e3890] hover:underline cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" /> Reset Password
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

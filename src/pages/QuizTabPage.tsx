@@ -20,7 +20,7 @@ import type {
 } from '../lib/types';
 
 export const QuizTabPage: React.FC = () => {
-  const { firebaseUser } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
 
   const [courses, setCourses] = useState<Course[]>([]);
@@ -36,17 +36,17 @@ export const QuizTabPage: React.FC = () => {
   const [filter, setFilter] = useState<'todo' | 'locked' | 'completed'>('todo');
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!user) return;
     const unsubs = [
       subscribeCourses(setCourses, true),
       subscribeVideos(setVideos, true),
       subscribeVideoQuizzes(setQuizzes, true),
       subscribeLiveQuizzes(setLiveQuizzes, true),
-      subscribeUserVideoProgress(firebaseUser.uid, setProgressMap),
-      subscribeUserQuizAttempts(firebaseUser.uid, setAttemptMap),
+      subscribeUserVideoProgress(user.uid, setProgressMap),
+      subscribeUserQuizAttempts(user.uid, setAttemptMap),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [firebaseUser]);
+  }, [user]);
 
   const courseMap = useMemo(() => {
     const m: Record<string, Course> = {};

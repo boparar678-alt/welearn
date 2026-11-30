@@ -1,10 +1,10 @@
 'use strict';
 /**
- * WeLearn by Aspira — Express + Socket.IO Live Quiz Server
+ * WeLearn by Aspira — Express + Socket.IO Server
  * - Serves built Vite React SPA (dist/) and static assets (public/)
- * - Socket.IO real-time live quiz engine (lobby -> countdown -> question -> reveal -> ended)
- * - Verifies Firebase ID tokens (projectId only, no IAM required) to bind live scores to user profiles
- * - Persists active live quiz state to data/quizzes.json across restarts
+ * - Built-in @aspiradiagnostics.com email/password auth (scrypt + HMAC-SHA256 sessions)
+ * - Persistent server-side JSON store (data/app-db.json & data/quizzes.json)
+ * - Socket.IO real-time live quiz engine + db:changed live sync
  */
 const express = require('express');
 const http = require('http');
@@ -14,40 +14,300 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
-const { initializeApp, getApps } = require('firebase-admin/app');
-const { getAuth } = require('firebase-admin/auth');
-const firebaseConfig = require('./firebase-applet-config.json');
 
-if (!getApps().length && firebaseConfig && firebaseConfig.projectId) {
-  initializeApp({ projectId: firebaseConfig.projectId });
+const PORT = process.env.PORT || 3000;
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const DATA_FILE = path.join(DATA_DIR, 'quizzes.json');
+const APP_DB_FILE = path.join(DATA_DIR, 'app-db.json');
+const DIST_DIR = path.join(__dirname, 'dist');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const SESSION_COOKIE_NAME = 'welearn_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_SECRET =
+  (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) ||
+  crypto.randomBytes(32).toString('hex');
+
+const BOOTSTRAPPED_ADMIN_EMAILS = [
+  'ajay.kumar@aspiradiagnostics.com',
+  'hitesh.bhanushali@aspiradiagnostics.com',
+];
+
+const DOMAIN_ERROR_MSG =
+  'Sign-in blocked: Please use the official email provided by Aspira Diagnostics (@aspiradiagnostics.com) only.';
+
+const AVATARS = ['🦊', '🐼', '🦁', '🐯', '🐸', '🦉', '🦄', '🐙', '🐝', '🦋', '🚀', '⚡', '🎯', '🌟', '🔥', '🧠'];
+const cleanAvatar = (a) => (typeof a === 'string' && AVATARS.includes(a.trim()) ? a.trim() : AVATARS[0]);
+
+function isAllowedAspiraEmail(email) {
+  if (typeof email !== 'string') return false;
+  return /^[^@\s]+@aspiradiagnostics\.com$/i.test(email.trim());
 }
-const adminAuth = getApps().length ? getAuth() : null;
 
-async function verifyTokenSafe(idToken) {
-  if (!adminAuth || typeof idToken !== 'string' || !idToken.trim()) return null;
+function isSafeHttpUrl(raw) {
+  if (typeof raw !== 'string') return false;
   try {
-    const decoded = await adminAuth.verifyIdToken(idToken.trim());
-    if (
-      !decoded ||
-      !decoded.email_verified ||
-      typeof decoded.email !== 'string' ||
-      !/^[^@]+@aspiradiagnostics\.com$/i.test(decoded.email.trim())
-    ) {
-      return null;
-    }
-    return decoded;
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function getCurrentPeriodIST(date = new Date()) {
+  const istParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+
+  const year = parseInt(
+    (istParts.find((p) => p.type === 'year') || {}).value || String(date.getUTCFullYear()),
+    10
+  );
+  const month = parseInt(
+    (istParts.find((p) => p.type === 'month') || {}).value || String(date.getUTCMonth() + 1),
+    10
+  );
+
+  let fyStartYear = year;
+  let qNum = 1;
+  if (month >= 4 && month <= 6) {
+    fyStartYear = year;
+    qNum = 1;
+  } else if (month >= 7 && month <= 9) {
+    fyStartYear = year;
+    qNum = 2;
+  } else if (month >= 10 && month <= 12) {
+    fyStartYear = year;
+    qNum = 3;
+  } else {
+    fyStartYear = year - 1;
+    qNum = 4;
+  }
+
+  const fyEndShort = String((fyStartYear + 1) % 100).padStart(2, '0');
+  const fyKey = `FY${fyStartYear}-${fyEndShort}`;
+  const quarterKey = `${fyKey}-Q${qNum}`;
+  return { quarterKey, fyKey };
+}
+
+/* ------------------------------------------------------------------ */
+/* Password & Session Crypto                                          */
+/* ------------------------------------------------------------------ */
+function hashPassword(password, saltHex) {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash: derived };
+}
+
+function verifyPassword(password, salt, expectedHash) {
+  if (typeof password !== 'string' || typeof salt !== 'string' || typeof expectedHash !== 'string') {
+    return false;
+  }
+  const actualBuf = crypto.scryptSync(password, salt, 64);
+  const expectedBuf = Buffer.from(expectedHash, 'hex');
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function signSessionToken(user) {
+  const now = Date.now();
+  const payload = {
+    uid: user.uid,
+    email: user.email,
+    iat: now,
+    exp: now + SESSION_TTL_MS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+function verifySessionToken(token) {
+  if (typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  const a = Buffer.from(sigB64, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+  try {
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!payload || typeof payload.uid !== 'string' || typeof payload.exp !== 'number') return null;
+    if (payload.exp < Date.now()) return null;
+    if (!isAllowedAspiraEmail(payload.email)) return null;
+    return payload;
   } catch {
     return null;
   }
 }
 
-const PORT = process.env.PORT || 3000;
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const DATA_FILE = path.join(DATA_DIR, 'quizzes.json');
-const DIST_DIR = path.join(__dirname, 'dist');
-const PUBLIC_DIR = path.join(__dirname, 'public');
+function parseCookies(req) {
+  const out = {};
+  const header = req.headers.cookie;
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
 
+function isHttpsRequest(req) {
+  if (req.secure) return true;
+  const proto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+function setSessionCookie(res, req, token) {
+  const https = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+  ];
+  if (https) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(res, req) {
+  const https = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (https) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+/* ------------------------------------------------------------------ */
+/* App Database Persistence (data/app-db.json)                        */
+/* ------------------------------------------------------------------ */
+function emptyAppDb() {
+  return {
+    users: {},
+    courses: {},
+    videos: {},
+    videoQuizzes: {},
+    videoProgress: {},
+    quizAttempts: {},
+    liveQuizzes: {},
+    liveQuizRuns: {},
+    scoreEntries: {},
+  };
+}
+
+let appDb = emptyAppDb();
+
+function loadAppDb() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(APP_DB_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(APP_DB_FILE, 'utf8')) || {};
+      const base = emptyAppDb();
+      for (const k of Object.keys(base)) {
+        if (raw[k] && typeof raw[k] === 'object' && !Array.isArray(raw[k])) {
+          base[k] = raw[k];
+        }
+      }
+      appDb = base;
+    }
+  } catch (e) {
+    console.error('Could not load app-db.json, starting empty:', e.message);
+    appDb = emptyAppDb();
+  }
+}
+
+let appDbSaveTimer = null;
+function saveAppDb() {
+  if (appDbSaveTimer) return;
+  appDbSaveTimer = setTimeout(() => {
+    appDbSaveTimer = null;
+    const tmp = APP_DB_FILE + '.tmp';
+    fs.writeFile(tmp, JSON.stringify(appDb), (e) => {
+      if (e) return console.error('appDb save failed', e);
+      fs.rename(tmp, APP_DB_FILE, (e2) => e2 && console.error('appDb rename failed', e2));
+    });
+  }, 250);
+}
+
+function saveAppDbNow() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = APP_DB_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(appDb));
+    fs.renameSync(tmp, APP_DB_FILE);
+  } catch (e) {
+    console.error('appDb saveNow failed:', e);
+  }
+}
+
+function sanitizeUser(u) {
+  if (!u) return null;
+  return {
+    uid: u.uid,
+    email: u.email,
+    displayName: u.displayName,
+    avatar: u.avatar,
+    department: u.department || '',
+    role: u.role,
+    disabled: Boolean(u.disabled),
+    createdAt: u.createdAt,
+    updatedAt: u.updatedAt,
+  };
+}
+
+function toPublicProfile(u) {
+  return {
+    uid: u.uid,
+    displayName: u.displayName,
+    avatar: u.avatar,
+    department: u.department || '',
+    role: u.role,
+    disabled: Boolean(u.disabled),
+    updatedAt: u.updatedAt,
+  };
+}
+
+function makeDbId(prefix) {
+  return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Express + Socket.IO Init                                           */
+/* ------------------------------------------------------------------ */
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const io = new Server(server, {
   pingInterval: 20000,
@@ -63,12 +323,95 @@ if (fs.existsSync(DIST_DIR)) {
 }
 app.use(express.static(PUBLIC_DIR, { maxAge: '1h', index: false }));
 
+function emitDbChanged(collections) {
+  io.emit('db:changed', { collections });
+}
+
 /* ------------------------------------------------------------------ */
-/* Persistence                                                        */
+/* Auth Middlewares                                                   */
+/* ------------------------------------------------------------------ */
+function resolveAuthFromRequest(req) {
+  const authHeader = String(req.get('authorization') || '');
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const payload = verifySessionToken(token);
+    if (payload) {
+      const user = appDb.users[payload.uid];
+      if (user && isAllowedAspiraEmail(user.email)) {
+        return { user, token, viaCookieOnly: false };
+      }
+    }
+  }
+  const cookies = parseCookies(req);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    const token = cookies[SESSION_COOKIE_NAME];
+    const payload = verifySessionToken(token);
+    if (payload) {
+      const user = appDb.users[payload.uid];
+      if (user && isAllowedAspiraEmail(user.email)) {
+        return { user, token, viaCookieOnly: true };
+      }
+    }
+  }
+  return null;
+}
+
+function verifyCsrfIfCookieOnly(req, authCtx) {
+  if (!authCtx || !authCtx.viaCookieOnly) return true;
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
+  if (req.get('x-requested-with') === 'XMLHttpRequest') return true;
+  const host = String(req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
+  const origin = req.get('origin');
+  if (origin && host) {
+    try {
+      return new URL(origin).host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function requireAuth(req, res, next) {
+  const authCtx = resolveAuthFromRequest(req);
+  if (!authCtx) {
+    return res.status(401).json({ error: 'Please sign in with your @aspiradiagnostics.com account.' });
+  }
+  if (!verifyCsrfIfCookieOnly(req, authCtx)) {
+    return res.status(403).json({ error: 'Cross-site request blocked.' });
+  }
+  if (authCtx.user.disabled) {
+    return res.status(403).json({ error: 'Your account has been disabled by an administrator.' });
+  }
+  req.user = authCtx.user;
+  req.sessionToken = authCtx.token;
+  next();
+}
+
+function requireHost(req, res, next) {
+  requireAuth(req, res, () => {
+    if (req.user.role !== 'host' && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Host or Admin permissions are required.' });
+    }
+    next();
+  });
+}
+
+function requireAdmin(req, res, next) {
+  requireAuth(req, res, () => {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Administrator permissions are required.' });
+    }
+    next();
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Live Quiz Runtime Persistence (data/quizzes.json)                  */
 /* ------------------------------------------------------------------ */
 let quizzes = {};
 const byCode = {};
-const rt = {}; // runtime-only data per quiz (timers, throttles)
+const rt = {};
 
 function load() {
   try {
@@ -96,6 +439,7 @@ function save() {
     });
   }, 1000);
 }
+
 function saveNow() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -104,8 +448,17 @@ function saveNow() {
     console.error(e);
   }
 }
-process.on('SIGINT', () => { saveNow(); process.exit(0); });
-process.on('SIGTERM', () => { saveNow(); process.exit(0); });
+
+process.on('SIGINT', () => {
+  saveNow();
+  saveAppDbNow();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  saveNow();
+  saveAppDbNow();
+  process.exit(0);
+});
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                            */
@@ -134,15 +487,26 @@ function cleanQuestions(arr) {
     const n = i + 1;
     const q = String((x && x.q) || '').trim();
     if (!q) throw new Error(`Question ${n}: text is empty.`);
-    const options = (Array.isArray(x.options) ? x.options : []).map((o) => String(o ?? '').trim()).filter(Boolean);
+    const options = (Array.isArray(x.options) ? x.options : [])
+      .map((o) => String(o ?? '').trim())
+      .filter(Boolean);
     if (options.length < 2) throw new Error(`Question ${n}: needs at least 2 options.`);
     if (options.length > 6) throw new Error(`Question ${n}: maximum 6 options.`);
     const answer = parseInt(x.answer, 10);
-    if (!(answer >= 0 && answer < options.length)) throw new Error(`Question ${n}: answer key is missing or invalid.`);
+    if (!(answer >= 0 && answer < options.length)) {
+      throw new Error(`Question ${n}: answer key is missing or invalid.`);
+    }
     const time = x.time ? clampInt(x.time, 5, 600, null) : null;
-    const image = x.image ? String(x.image).trim().slice(0, 1000) : '';
+    const image = x.image && isSafeHttpUrl(x.image) ? String(x.image).trim().slice(0, 1000) : '';
     const explanation = x.explanation ? String(x.explanation).trim().slice(0, 1000) : '';
-    return { q: q.slice(0, 2000), options: options.map((o) => o.slice(0, 500)), answer, time, image, explanation };
+    return {
+      q: q.slice(0, 2000),
+      options: options.map((o) => o.slice(0, 500)),
+      answer,
+      time,
+      image,
+      explanation,
+    };
   });
 }
 
@@ -152,8 +516,12 @@ function cleanSettings(b, prev = {}) {
     revealTime: clampInt(b.revealTime ?? prev.revealTime, 3, 120, 6),
     speedBonus: b.speedBonus === undefined ? (prev.speedBonus ?? true) : !!b.speedBonus,
     allowLateJoin: false,
-    shuffleQuestions: b.shuffleQuestions === undefined ? (prev.shuffleQuestions ?? false) : !!b.shuffleQuestions,
-    countsTowardLeaderboard: b.countsTowardLeaderboard === undefined ? (prev.countsTowardLeaderboard ?? true) : !!b.countsTowardLeaderboard,
+    shuffleQuestions:
+      b.shuffleQuestions === undefined ? (prev.shuffleQuestions ?? false) : !!b.shuffleQuestions,
+    countsTowardLeaderboard:
+      b.countsTowardLeaderboard === undefined
+        ? (prev.countsTowardLeaderboard ?? true)
+        : !!b.countsTowardLeaderboard,
   };
 }
 
@@ -173,9 +541,6 @@ function ranked(quiz) {
   return r.rankCache;
 }
 const invalidateRank = (quiz) => { R(quiz).rankCache = null; };
-
-const AVATARS = ['🦊', '🐼', '🦁', '🐯', '🐸', '🦉', '🦄', '🐙', '🐝', '🦋', '🚀', '⚡', '🎯', '🌟', '🔥', '🧠'];
-const cleanAvatar = (a) => (typeof a === 'string' && AVATARS.includes(a.trim()) ? a.trim() : AVATARS[0]);
 
 function topList(quiz, n) {
   return ranked(quiz).list.slice(0, n).map((x, i) => ({
@@ -332,7 +697,7 @@ function broadcastState(quiz, withPersonal) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Game engine                                                        */
+/* Live Game Engine                                                   */
 /* ------------------------------------------------------------------ */
 function schedule(quiz, ms, fn) {
   const r = R(quiz);
@@ -448,19 +813,770 @@ function resumeAll() {
 }
 
 /* ------------------------------------------------------------------ */
-/* REST API                                                           */
+/* Auth REST API                                                      */
+/* ------------------------------------------------------------------ */
+app.get('/api/auth/me', (req, res) => {
+  const authCtx = resolveAuthFromRequest(req);
+  if (!authCtx) {
+    return res.json({ user: null, token: null });
+  }
+  return res.json({
+    user: sanitizeUser(authCtx.user),
+    token: authCtx.token,
+  });
+});
+
+app.post('/api/auth/register', (req, res) => {
+  try {
+    const b = req.body || {};
+    const email = String(b.email || '').trim().toLowerCase();
+    if (!isAllowedAspiraEmail(email)) {
+      return res.status(403).json({ error: DOMAIN_ERROR_MSG });
+    }
+    const password = String(b.password || '');
+    if (password.length < 6 || password.length > 128) {
+      return res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+    }
+    const existing = Object.values(appDb.users).find((u) => u.email.toLowerCase() === email);
+    if (existing) {
+      return res.status(409).json({ error: 'An account with this email already exists. Please sign in instead.' });
+    }
+
+    const uid = makeDbId('usr');
+    const rawName = String(b.displayName || '').trim();
+    const fallbackName = email.split('@')[0].replace(/[._-]+/g, ' ').trim() || 'Learner';
+    const displayName = (rawName || fallbackName).slice(0, 80);
+    const department = String(b.department || '').trim().slice(0, 80);
+    const avatar = b.avatar
+      ? cleanAvatar(b.avatar)
+      : AVATARS[uid.charCodeAt(uid.length - 1) % AVATARS.length];
+    const role = BOOTSTRAPPED_ADMIN_EMAILS.includes(email) ? 'admin' : 'employee';
+    const { salt, hash } = hashPassword(password);
+    const now = Date.now();
+
+    const user = {
+      uid,
+      email,
+      displayName,
+      avatar,
+      department,
+      role,
+      disabled: false,
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: now,
+      updatedAt: now,
+    };
+    appDb.users[uid] = user;
+    saveAppDbNow();
+    emitDbChanged(['publicProfiles', 'users']);
+
+    const token = signSessionToken(user);
+    setSessionCookie(res, req, token);
+    return res.json({ user: sanitizeUser(user), token });
+  } catch (e) {
+    return res.status(400).json({ error: e.message || 'Registration failed.' });
+  }
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const b = req.body || {};
+  const email = String(b.email || '').trim().toLowerCase();
+  if (!isAllowedAspiraEmail(email)) {
+    return res.status(403).json({ error: DOMAIN_ERROR_MSG });
+  }
+  const password = String(b.password || '');
+  const user = Object.values(appDb.users).find((u) => u.email.toLowerCase() === email);
+  if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+    return res.status(401).json({ error: 'Invalid email or password.' });
+  }
+  if (user.disabled) {
+    return res.status(403).json({ error: 'Your account has been disabled by an administrator.' });
+  }
+
+  // Ensure bootstrapped admins always hold admin role
+  if (BOOTSTRAPPED_ADMIN_EMAILS.includes(email) && user.role !== 'admin') {
+    user.role = 'admin';
+    user.updatedAt = Date.now();
+    saveAppDb();
+  }
+
+  const token = signSessionToken(user);
+  setSessionCookie(res, req, token);
+  return res.json({ user: sanitizeUser(user), token });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(res, req);
+  res.json({ ok: true });
+});
+
+app.patch('/api/auth/profile', requireAuth, (req, res) => {
+  const b = req.body || {};
+  const cleanName = String(b.displayName || '').trim().slice(0, 80);
+  if (!cleanName) return res.status(400).json({ error: 'Display name cannot be empty.' });
+  const user = req.user;
+  user.displayName = cleanName;
+  if (b.avatar !== undefined) user.avatar = cleanAvatar(b.avatar);
+  if (b.department !== undefined) user.department = String(b.department || '').trim().slice(0, 80);
+  user.updatedAt = Date.now();
+  saveAppDb();
+  emitDbChanged(['publicProfiles']);
+  res.json({ user: sanitizeUser(user) });
+});
+
+app.post('/api/auth/change-password', requireAuth, (req, res) => {
+  const b = req.body || {};
+  const currentPassword = String(b.currentPassword || '');
+  const newPassword = String(b.newPassword || '');
+  if (!verifyPassword(currentPassword, req.user.passwordSalt, req.user.passwordHash)) {
+    return res.status(400).json({ error: 'Current password is incorrect.' });
+  }
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    return res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+  }
+  const { salt, hash } = hashPassword(newPassword);
+  req.user.passwordSalt = salt;
+  req.user.passwordHash = hash;
+  req.user.updatedAt = Date.now();
+  saveAppDbNow();
+  res.json({ ok: true });
+});
+
+/* ------------------------------------------------------------------ */
+/* Courses, Videos, Quizzes, Progress, Leaderboard REST API           */
+/* ------------------------------------------------------------------ */
+app.get('/api/data/courses', requireAuth, (req, res) => {
+  const includeAll = req.query.all === '1' && (req.user.role === 'host' || req.user.role === 'admin');
+  const list = Object.values(appDb.courses)
+    .filter((c) => includeAll || c.published)
+    .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0));
+  res.json({ items: list });
+});
+
+app.post('/api/data/courses', requireAdmin, (req, res) => {
+  const b = req.body || {};
+  const title = String(b.title || '').trim().slice(0, 150);
+  if (!title) return res.status(400).json({ error: 'Course title is required.' });
+  const id = makeDbId('course');
+  const now = Date.now();
+  appDb.courses[id] = {
+    id,
+    title,
+    description: String(b.description || '').trim().slice(0, 1000),
+    category: String(b.category || '').trim().slice(0, 80) || 'General',
+    published: Boolean(b.published),
+    orderIndex: clampInt(b.orderIndex, 0, 10000, 1),
+    createdBy: req.user.uid,
+    createdAt: now,
+    updatedAt: now,
+  };
+  saveAppDb();
+  emitDbChanged(['courses']);
+  res.json({ id, item: appDb.courses[id] });
+});
+
+app.put('/api/data/courses/:id', requireAdmin, (req, res) => {
+  const course = appDb.courses[req.params.id];
+  if (!course) return res.status(404).json({ error: 'Course not found.' });
+  const b = req.body || {};
+  const title = String(b.title || '').trim().slice(0, 150);
+  if (!title) return res.status(400).json({ error: 'Course title is required.' });
+  course.title = title;
+  course.description = String(b.description || '').trim().slice(0, 1000);
+  course.category = String(b.category || '').trim().slice(0, 80) || 'General';
+  course.published = Boolean(b.published);
+  course.orderIndex = clampInt(b.orderIndex, 0, 10000, course.orderIndex);
+  course.updatedAt = Date.now();
+  saveAppDb();
+  emitDbChanged(['courses']);
+  res.json({ item: course });
+});
+
+app.delete('/api/data/courses/:id', requireAdmin, (req, res) => {
+  if (!appDb.courses[req.params.id]) return res.status(404).json({ error: 'Course not found.' });
+  delete appDb.courses[req.params.id];
+  saveAppDb();
+  emitDbChanged(['courses']);
+  res.json({ ok: true });
+});
+
+app.get('/api/data/videos', requireAuth, (req, res) => {
+  const includeAll = req.query.all === '1' && (req.user.role === 'host' || req.user.role === 'admin');
+  const list = Object.values(appDb.videos)
+    .filter((v) => includeAll || v.published)
+    .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0));
+  res.json({ items: list });
+});
+
+app.post('/api/data/videos', requireAdmin, (req, res) => {
+  const b = req.body || {};
+  const courseId = String(b.courseId || '').trim();
+  if (!appDb.courses[courseId]) return res.status(400).json({ error: 'Parent course not found.' });
+  const title = String(b.title || '').trim().slice(0, 150);
+  const videoUrl = String(b.videoUrl || '').trim().slice(0, 500);
+  if (!title || !isSafeHttpUrl(videoUrl)) {
+    return res.status(400).json({ error: 'Valid lesson title and http/https video URL are required.' });
+  }
+  const id = makeDbId('video');
+  const now = Date.now();
+  appDb.videos[id] = {
+    id,
+    courseId,
+    title,
+    description: String(b.description || '').trim().slice(0, 1000),
+    videoUrl,
+    durationLabel: String(b.durationLabel || '').trim().slice(0, 30),
+    orderIndex: clampInt(b.orderIndex, 0, 10000, 1),
+    published: Boolean(b.published),
+    quizId: '',
+    createdBy: req.user.uid,
+    createdAt: now,
+    updatedAt: now,
+  };
+  saveAppDb();
+  emitDbChanged(['videos']);
+  res.json({ id, item: appDb.videos[id] });
+});
+
+app.put('/api/data/videos/:id', requireAdmin, (req, res) => {
+  const video = appDb.videos[req.params.id];
+  if (!video) return res.status(404).json({ error: 'Video not found.' });
+  const b = req.body || {};
+  if (b.courseId !== undefined) {
+    if (!appDb.courses[b.courseId]) return res.status(400).json({ error: 'Parent course not found.' });
+    video.courseId = b.courseId;
+  }
+  if (b.title !== undefined) {
+    const title = String(b.title).trim().slice(0, 150);
+    if (!title) return res.status(400).json({ error: 'Lesson title cannot be empty.' });
+    video.title = title;
+  }
+  if (b.description !== undefined) video.description = String(b.description).trim().slice(0, 1000);
+  if (b.videoUrl !== undefined) {
+    const url = String(b.videoUrl).trim().slice(0, 500);
+    if (!isSafeHttpUrl(url)) return res.status(400).json({ error: 'Invalid video URL.' });
+    video.videoUrl = url;
+  }
+  if (b.durationLabel !== undefined) video.durationLabel = String(b.durationLabel).trim().slice(0, 30);
+  if (b.orderIndex !== undefined) video.orderIndex = clampInt(b.orderIndex, 0, 10000, video.orderIndex);
+  if (b.published !== undefined) video.published = Boolean(b.published);
+  if (b.quizId !== undefined) video.quizId = String(b.quizId).slice(0, 128);
+  video.updatedAt = Date.now();
+  saveAppDb();
+  emitDbChanged(['videos']);
+  res.json({ item: video });
+});
+
+app.delete('/api/data/videos/:id', requireAdmin, (req, res) => {
+  if (!appDb.videos[req.params.id]) return res.status(404).json({ error: 'Video not found.' });
+  delete appDb.videos[req.params.id];
+  saveAppDb();
+  emitDbChanged(['videos']);
+  res.json({ ok: true });
+});
+
+app.get('/api/data/video-quizzes', requireAuth, (req, res) => {
+  const includeAll = req.query.all === '1' && (req.user.role === 'host' || req.user.role === 'admin');
+  const list = Object.values(appDb.videoQuizzes).filter((q) => includeAll || q.published);
+  res.json({ items: list });
+});
+
+app.post('/api/data/video-quizzes', requireAdmin, (req, res) => {
+  try {
+    const b = req.body || {};
+    const videoId = String(b.videoId || '').trim();
+    const video = appDb.videos[videoId];
+    if (!video) return res.status(400).json({ error: 'Target video lesson not found.' });
+    const questions = cleanQuestions(b.questions).slice(0, 100);
+    const existingId =
+      typeof b.existingQuizId === 'string' && appDb.videoQuizzes[b.existingQuizId]
+        ? b.existingQuizId
+        : video.quizId && appDb.videoQuizzes[video.quizId]
+          ? video.quizId
+          : null;
+    const quizId = existingId || makeDbId('vq');
+    const now = Date.now();
+
+    if (existingId && appDb.videoQuizzes[existingId]) {
+      const qz = appDb.videoQuizzes[existingId];
+      qz.title = String(b.title || qz.title).trim().slice(0, 150) || qz.title;
+      qz.pointsPerQuestion = clampInt(b.pointsPerQuestion, 10, 1000, 100);
+      qz.passPercent = clampInt(b.passPercent, 0, 100, 60);
+      qz.published = b.published === undefined ? qz.published : Boolean(b.published);
+      qz.questions = questions;
+      qz.updatedAt = now;
+    } else {
+      appDb.videoQuizzes[quizId] = {
+        id: quizId,
+        courseId: video.courseId,
+        videoId: video.id,
+        title: String(b.title || `${video.title} — Quiz`).trim().slice(0, 150),
+        pointsPerQuestion: clampInt(b.pointsPerQuestion, 10, 1000, 100),
+        passPercent: clampInt(b.passPercent, 0, 100, 60),
+        published: b.published === undefined ? true : Boolean(b.published),
+        questions,
+        createdBy: req.user.uid,
+        createdAt: now,
+        updatedAt: now,
+      };
+      video.quizId = quizId;
+      video.updatedAt = now;
+    }
+    saveAppDb();
+    emitDbChanged(['videoQuizzes', 'videos']);
+    res.json({ id: quizId, item: appDb.videoQuizzes[quizId] });
+  } catch (e) {
+    res.status(400).json({ error: e.message || 'Failed to save video quiz.' });
+  }
+});
+
+app.get('/api/data/progress', requireAuth, (req, res) => {
+  const map = {};
+  for (const p of Object.values(appDb.videoProgress)) {
+    if (p.userId === req.user.uid) {
+      map[p.videoId] = p;
+    }
+  }
+  res.json({ map });
+});
+
+app.post('/api/data/progress', requireAuth, (req, res) => {
+  const b = req.body || {};
+  const videoId = String(b.videoId || '').trim();
+  const video = appDb.videos[videoId];
+  if (!video) return res.status(404).json({ error: 'Video not found.' });
+  const progressId = `${req.user.uid}_${videoId}`;
+  const prev = appDb.videoProgress[progressId];
+
+  const watchedSeconds = Math.max(
+    prev ? Number(prev.watchedSeconds || 0) : 0,
+    clampInt(b.watchedSeconds, 0, 86400, 0)
+  );
+  const durationSeconds = clampInt(b.durationSeconds, 0, 86400, prev ? prev.durationSeconds : 0);
+  const percentWatched = Math.min(
+    100,
+    Math.max(prev ? Number(prev.percentWatched || 0) : 0, clampInt(b.percentWatched, 0, 100, 0))
+  );
+  const completed = Boolean(prev && prev.completed) || Boolean(b.completed);
+
+  appDb.videoProgress[progressId] = {
+    id: progressId,
+    userId: req.user.uid,
+    courseId: video.courseId,
+    videoId,
+    watchedSeconds,
+    durationSeconds,
+    percentWatched,
+    completed,
+    updatedAt: Date.now(),
+  };
+  saveAppDb();
+  emitDbChanged(['videoProgress']);
+  res.json({ item: appDb.videoProgress[progressId] });
+});
+
+app.get('/api/data/attempts', requireAuth, (req, res) => {
+  const map = {};
+  for (const a of Object.values(appDb.quizAttempts)) {
+    if (a.userId === req.user.uid) {
+      map[a.quizId] = a;
+    }
+  }
+  res.json({ map });
+});
+
+app.post('/api/data/quiz-attempts', requireAuth, (req, res) => {
+  const b = req.body || {};
+  const quizId = String(b.quizId || '').trim();
+  const quiz = appDb.videoQuizzes[quizId];
+  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+
+  const progress = appDb.videoProgress[`${req.user.uid}_${quiz.videoId}`];
+  if (!progress || !progress.completed) {
+    return res.status(403).json({ error: 'Watch at least 90% of the lesson video before submitting this quiz.' });
+  }
+
+  const attemptId = `${req.user.uid}_${quiz.id}`;
+  if (appDb.quizAttempts[attemptId]) {
+    return res.status(409).json({ error: 'You have already completed this quiz.' });
+  }
+
+  const choicesObj = b.choices && typeof b.choices === 'object' ? b.choices : {};
+  const answers = quiz.questions.map((q, idx) => {
+    const choice = parseInt(choicesObj[idx], 10);
+    if (!(choice >= 0 && choice < q.options.length)) {
+      throw new Error(`Please answer question ${idx + 1}.`);
+    }
+    const ok = choice === q.answer;
+    const pts = ok ? quiz.pointsPerQuestion : 0;
+    return {
+      qIndex: idx,
+      choice,
+      correctIndex: q.answer,
+      ok,
+      pts,
+    };
+  });
+
+  const correctCount = answers.filter((a) => a.ok).length;
+  const score = answers.reduce((s, a) => s + a.pts, 0);
+  const maxScore = Math.max(1, quiz.questions.length * quiz.pointsPerQuestion);
+  const pct = Math.round((score / maxScore) * 100);
+  const passed = pct >= quiz.passPercent;
+  const period = getCurrentPeriodIST();
+  const now = Date.now();
+
+  const attempt = {
+    id: attemptId,
+    userId: req.user.uid,
+    quizId: quiz.id,
+    videoId: quiz.videoId,
+    courseId: quiz.courseId,
+    quizTitle: quiz.title.slice(0, 160),
+    score,
+    maxScore,
+    correctCount,
+    totalQuestions: quiz.questions.length,
+    passed,
+    answers,
+    quarterKey: period.quarterKey,
+    fyKey: period.fyKey,
+    submittedAt: now,
+  };
+
+  const scoreEntryId = `vq_${req.user.uid}_${quiz.id}`;
+  const scoreEntry = {
+    id: scoreEntryId,
+    userId: req.user.uid,
+    displayName: req.user.displayName.slice(0, 80),
+    avatar: req.user.avatar.slice(0, 16),
+    sourceType: 'video_quiz',
+    sourceId: quiz.id,
+    sourceTitle: quiz.title.slice(0, 160),
+    points: score,
+    correctCount,
+    totalQuestions: quiz.questions.length,
+    quarterKey: period.quarterKey,
+    fyKey: period.fyKey,
+    awardedAt: now,
+  };
+
+  appDb.quizAttempts[attemptId] = attempt;
+  appDb.scoreEntries[scoreEntryId] = scoreEntry;
+  saveAppDbNow();
+  emitDbChanged(['quizAttempts', 'scoreEntries']);
+  res.json({ attempt, scoreEntry });
+});
+
+app.get('/api/data/scores', requireAuth, (req, res) => {
+  const mineOnly = req.query.mine === '1';
+  const items = Object.values(appDb.scoreEntries).filter((s) => !mineOnly || s.userId === req.user.uid);
+  res.json({ items });
+});
+
+app.post('/api/data/live-scores', requireAuth, (req, res) => {
+  const b = req.body || {};
+  const safeRun = String(b.runId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96);
+  if (!safeRun) return res.status(400).json({ error: 'Invalid runId.' });
+  const entryId = `lq_${safeRun}_${req.user.uid}`.slice(0, 128);
+  if (appDb.scoreEntries[entryId]) {
+    return res.json({ item: appDb.scoreEntries[entryId] });
+  }
+  const period = getCurrentPeriodIST();
+  const entry = {
+    id: entryId,
+    userId: req.user.uid,
+    displayName: req.user.displayName.slice(0, 80),
+    avatar: req.user.avatar.slice(0, 16),
+    sourceType: 'live_quiz',
+    sourceId: safeRun,
+    sourceTitle: String(b.quizTitle || 'Live Quiz').trim().slice(0, 160),
+    points: clampInt(b.score, 0, 200000, 0),
+    correctCount: clampInt(b.correctCount, 0, 500, 0),
+    totalQuestions: clampInt(b.totalQuestions, 1, 500, 1),
+    quarterKey: period.quarterKey,
+    fyKey: period.fyKey,
+    awardedAt: Date.now(),
+  };
+  appDb.scoreEntries[entryId] = entry;
+  saveAppDb();
+  emitDbChanged(['scoreEntries']);
+  res.json({ item: entry });
+});
+
+app.get('/api/data/live-quizzes', requireAuth, (req, res) => {
+  const onlyActive = req.query.active === '1';
+  if (!onlyActive && req.user.role !== 'host' && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Host or Admin permissions are required.' });
+  }
+  const items = Object.values(appDb.liveQuizzes).filter((lq) =>
+    onlyActive ? lq.status === 'lobby' || lq.status === 'running' : true
+  );
+  res.json({ items });
+});
+
+app.post('/api/data/live-quizzes', requireHost, (req, res) => {
+  try {
+    const b = req.body || {};
+    const title = String(b.title || '').trim().slice(0, 150);
+    if (!title) return res.status(400).json({ error: 'Enter a live quiz title.' });
+    const questions = cleanQuestions(b.questions);
+    const id = typeof b.id === 'string' && b.id.trim() ? b.id.trim().slice(0, 128) : makeDbId('lq');
+    const existing = appDb.liveQuizzes[id];
+    const now = Date.now();
+
+    if (existing) {
+      if (req.user.role !== 'admin' && existing.createdBy !== req.user.uid) {
+        return res.status(403).json({ error: 'You can only edit live quizzes you created.' });
+      }
+      existing.title = title;
+      existing.defaultTime = clampInt(b.defaultTime, 5, 600, 20);
+      existing.revealTime = clampInt(b.revealTime, 3, 120, 6);
+      existing.speedBonus = Boolean(b.speedBonus);
+      existing.shuffleQuestions = Boolean(b.shuffleQuestions);
+      existing.countsTowardLeaderboard = Boolean(b.countsTowardLeaderboard);
+      existing.openOnQuizTab = Boolean(b.openOnQuizTab);
+      if (b.activeCode !== undefined) existing.activeCode = String(b.activeCode).slice(0, 12);
+      if (b.activeServerId !== undefined) existing.activeServerId = String(b.activeServerId).slice(0, 64);
+      if (['draft', 'lobby', 'running', 'ended'].includes(b.status)) existing.status = b.status;
+      existing.questions = questions;
+      existing.updatedAt = now;
+    } else {
+      appDb.liveQuizzes[id] = {
+        id,
+        title,
+        defaultTime: clampInt(b.defaultTime, 5, 600, 20),
+        revealTime: clampInt(b.revealTime, 3, 120, 6),
+        speedBonus: b.speedBonus === undefined ? true : Boolean(b.speedBonus),
+        shuffleQuestions: Boolean(b.shuffleQuestions),
+        countsTowardLeaderboard: b.countsTowardLeaderboard === undefined ? true : Boolean(b.countsTowardLeaderboard),
+        openOnQuizTab: b.openOnQuizTab === undefined ? true : Boolean(b.openOnQuizTab),
+        activeCode: String(b.activeCode || '').slice(0, 12),
+        activeServerId: String(b.activeServerId || '').slice(0, 64),
+        status: ['draft', 'lobby', 'running', 'ended'].includes(b.status) ? b.status : 'draft',
+        questions,
+        createdBy: req.user.uid,
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+    saveAppDb();
+    emitDbChanged(['liveQuizzes']);
+    res.json({ id, item: appDb.liveQuizzes[id] });
+  } catch (e) {
+    res.status(400).json({ error: e.message || 'Failed to save live quiz.' });
+  }
+});
+
+app.patch('/api/data/live-quizzes/:id/session', requireHost, (req, res) => {
+  const lq = appDb.liveQuizzes[req.params.id];
+  if (!lq) return res.status(404).json({ error: 'Live quiz not found.' });
+  if (req.user.role !== 'admin' && lq.createdBy !== req.user.uid) {
+    return res.status(403).json({ error: 'Not authorized to update this live quiz.' });
+  }
+  const b = req.body || {};
+  if (b.activeCode !== undefined) lq.activeCode = String(b.activeCode).slice(0, 12);
+  if (b.activeServerId !== undefined) lq.activeServerId = String(b.activeServerId).slice(0, 64);
+  if (['draft', 'lobby', 'running', 'ended'].includes(b.status)) lq.status = b.status;
+  lq.updatedAt = Date.now();
+  saveAppDb();
+  emitDbChanged(['liveQuizzes']);
+  res.json({ item: lq });
+});
+
+app.delete('/api/data/live-quizzes/:id', requireHost, (req, res) => {
+  const lq = appDb.liveQuizzes[req.params.id];
+  if (!lq) return res.status(404).json({ error: 'Live quiz not found.' });
+  if (req.user.role !== 'admin' && lq.createdBy !== req.user.uid) {
+    return res.status(403).json({ error: 'Not authorized to delete this live quiz.' });
+  }
+  delete appDb.liveQuizzes[req.params.id];
+  saveAppDb();
+  emitDbChanged(['liveQuizzes']);
+  res.json({ ok: true });
+});
+
+app.get('/api/data/live-runs', requireAuth, (req, res) => {
+  const items = Object.values(appDb.liveQuizRuns).sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0));
+  res.json({ items });
+});
+
+app.post('/api/data/live-runs', requireHost, (req, res) => {
+  const b = req.body || {};
+  const safeRunId = String(b.runId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  if (!safeRunId) return res.status(400).json({ error: 'Invalid runId.' });
+  const period = getCurrentPeriodIST();
+  const standings = Array.isArray(b.standings) ? b.standings.slice(0, 500) : [];
+  const totalQuestions = clampInt(b.totalQuestions, 1, 500, 1);
+  const title = String(b.title || 'Live Quiz').trim().slice(0, 150);
+
+  if (!appDb.liveQuizRuns[safeRunId]) {
+    appDb.liveQuizRuns[safeRunId] = {
+      id: safeRunId,
+      liveQuizId: String(b.liveQuizId || '').slice(0, 128),
+      code: String(b.code || '').slice(0, 12),
+      title,
+      countsTowardLeaderboard: Boolean(b.countsTowardLeaderboard),
+      quarterKey: period.quarterKey,
+      fyKey: period.fyKey,
+      hostUid: req.user.uid,
+      playerCount: standings.length,
+      standings,
+      endedAt: Date.now(),
+    };
+  }
+
+  if (b.countsTowardLeaderboard) {
+    for (const s of standings) {
+      if (!s || !s.uid || Number(s.answered || 0) <= 0) continue;
+      const entryId = `lq_${safeRunId}_${s.uid}`.slice(0, 128);
+      if (!appDb.scoreEntries[entryId]) {
+        appDb.scoreEntries[entryId] = {
+          id: entryId,
+          userId: String(s.uid),
+          displayName: String(s.name || 'Player').slice(0, 80),
+          avatar: cleanAvatar(s.avatar),
+          sourceType: 'live_quiz',
+          sourceId: safeRunId,
+          sourceTitle: title.slice(0, 160),
+          points: clampInt(s.score, 0, 200000, 0),
+          correctCount: clampInt(s.correct, 0, 500, 0),
+          totalQuestions,
+          quarterKey: period.quarterKey,
+          fyKey: period.fyKey,
+          awardedAt: Date.now(),
+        };
+      }
+    }
+  }
+
+  if (b.liveQuizId && appDb.liveQuizzes[b.liveQuizId]) {
+    appDb.liveQuizzes[b.liveQuizId].status = 'ended';
+    appDb.liveQuizzes[b.liveQuizId].updatedAt = Date.now();
+  }
+
+  saveAppDb();
+  emitDbChanged(['liveQuizRuns', 'scoreEntries', 'liveQuizzes']);
+  res.json({ item: appDb.liveQuizRuns[safeRunId] });
+});
+
+app.get('/api/data/profiles', requireAuth, (req, res) => {
+  const items = Object.values(appDb.users).map(toPublicProfile);
+  res.json({ items });
+});
+
+/* ------------------------------------------------------------------ */
+/* Admin Users, Retakes & JSON Backup REST API                        */
+/* ------------------------------------------------------------------ */
+app.get('/api/admin/users', requireAdmin, (req, res) => {
+  const items = Object.values(appDb.users).map(sanitizeUser);
+  res.json({ items });
+});
+
+app.patch('/api/admin/users/:uid', requireAdmin, (req, res) => {
+  const target = appDb.users[req.params.uid];
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+  if (target.uid === req.user.uid) {
+    return res.status(400).json({ error: 'You cannot change your own role or disable your own account.' });
+  }
+  const b = req.body || {};
+  if (b.role !== undefined) {
+    if (!['employee', 'host', 'admin'].includes(b.role)) {
+      return res.status(400).json({ error: 'Invalid role.' });
+    }
+    target.role = b.role;
+  }
+  if (b.disabled !== undefined) {
+    target.disabled = Boolean(b.disabled);
+  }
+  target.updatedAt = Date.now();
+  saveAppDb();
+  emitDbChanged(['publicProfiles', 'users']);
+  res.json({ item: sanitizeUser(target) });
+});
+
+app.post('/api/admin/users/:uid/reset-password', requireAdmin, (req, res) => {
+  const target = appDb.users[req.params.uid];
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+  const newPassword = String((req.body && req.body.newPassword) || '');
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    return res.status(400).json({ error: 'Temporary password must be between 6 and 128 characters.' });
+  }
+  const { salt, hash } = hashPassword(newPassword);
+  target.passwordSalt = salt;
+  target.passwordHash = hash;
+  target.updatedAt = Date.now();
+  saveAppDbNow();
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/retakes/:userId/:quizId', requireAdmin, (req, res) => {
+  const attemptId = `${req.params.userId}_${req.params.quizId}`;
+  const scoreEntryId = `vq_${req.params.userId}_${req.params.quizId}`;
+  delete appDb.quizAttempts[attemptId];
+  delete appDb.scoreEntries[scoreEntryId];
+  saveAppDb();
+  emitDbChanged(['quizAttempts', 'scoreEntries']);
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/backup', requireAdmin, (req, res) => {
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    version: 1,
+    courses: appDb.courses,
+    videos: appDb.videos,
+    videoQuizzes: appDb.videoQuizzes,
+    videoProgress: appDb.videoProgress,
+    quizAttempts: appDb.quizAttempts,
+    liveQuizzes: appDb.liveQuizzes,
+    liveQuizRuns: appDb.liveQuizRuns,
+    scoreEntries: appDb.scoreEntries,
+  };
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="welearn_backup.json"');
+  res.send(JSON.stringify(payload, null, 2));
+});
+
+app.post('/api/admin/backup', requireAdmin, (req, res) => {
+  const b = req.body || {};
+  const keys = [
+    'courses',
+    'videos',
+    'videoQuizzes',
+    'videoProgress',
+    'quizAttempts',
+    'liveQuizzes',
+    'liveQuizRuns',
+    'scoreEntries',
+  ];
+  for (const k of keys) {
+    if (b[k] && typeof b[k] === 'object' && !Array.isArray(b[k])) {
+      appDb[k] = { ...appDb[k], ...b[k] };
+    }
+  }
+  saveAppDbNow();
+  emitDbChanged(keys);
+  res.json({ ok: true });
+});
+
+/* ------------------------------------------------------------------ */
+/* Live Quiz Session REST API                                         */
 /* ------------------------------------------------------------------ */
 function hostQuiz(req, res) {
   const quiz = quizzes[req.params.id];
   const key = req.get('x-host-key') || req.query.key;
-  if (!quiz || key !== quiz.hostKey) { res.status(404).json({ error: 'Quiz not found or wrong host key.' }); return null; }
+  if (!quiz || key !== quiz.hostKey) {
+    res.status(404).json({ error: 'Quiz not found or wrong host key.' });
+    return null;
+  }
   return quiz;
 }
 
-app.post('/api/quizzes', async (req, res) => {
+app.post('/api/quizzes', requireHost, (req, res) => {
   try {
     const b = req.body || {};
-    const decoded = await verifyTokenSafe(b.idToken);
     const questions = cleanQuestions(b.questions);
     const id = rid(8);
     const quiz = {
@@ -468,7 +1584,7 @@ app.post('/api/quizzes', async (req, res) => {
       code: newCode(),
       hostKey: rid(16),
       liveQuizId: typeof b.liveQuizId === 'string' ? b.liveQuizId.trim().slice(0, 128) : '',
-      hostUid: decoded ? decoded.uid : '',
+      hostUid: req.user.uid,
       title: String(b.title || 'Untitled Quiz').trim().slice(0, 150) || 'Untitled Quiz',
       settings: cleanSettings(b),
       questions,
@@ -650,16 +1766,19 @@ io.on('connection', (socket) => {
     ackFn(ack)({ ok: true, ...attemptsFor(quiz, qi), question: quiz.questions[qi] });
   });
 
-  socket.on('player:join', async ({ code, name, avatar, pid, idToken } = {}, ack) => {
+  socket.on('player:join', ({ code, name, avatar, pid, idToken } = {}, ack) => {
     const quiz = quizzes[byCode[String(code || '').toUpperCase().trim()]];
     if (!quiz) return ackFn(ack)({ error: 'Quiz not found. Check the link or code.' });
 
-    const decoded = await verifyTokenSafe(idToken);
+    const decoded = verifySessionToken(idToken);
+    const authedUser = decoded && appDb.users[decoded.uid] && !appDb.users[decoded.uid].disabled
+      ? appDb.users[decoded.uid]
+      : null;
+
     let p = pid && quiz.players[pid];
 
-    // Allow authenticated user to reconnect to their own slot by uid if localStorage pid was cleared
-    if (!p && decoded) {
-      const foundEntry = Object.entries(quiz.players).find(([, x]) => x.uid && x.uid === decoded.uid);
+    if (!p && authedUser) {
+      const foundEntry = Object.entries(quiz.players).find(([, x]) => x.uid && x.uid === authedUser.uid);
       if (foundEntry) {
         pid = foundEntry[0];
         p = foundEntry[1];
@@ -676,7 +1795,7 @@ io.on('connection', (socket) => {
       while (taken.has(final.toLowerCase())) final = `${name} (${n++})`;
       pid = rid(8);
       p = quiz.players[pid] = {
-        uid: decoded ? decoded.uid : '',
+        uid: authedUser ? authedUser.uid : '',
         name: final,
         avatar: cleanAvatar(avatar),
         score: 0,
@@ -689,8 +1808,8 @@ io.on('connection', (socket) => {
       invalidateRank(quiz);
       save();
     } else {
-      if (decoded && !p.uid) {
-        p.uid = decoded.uid;
+      if (authedUser && !p.uid) {
+        p.uid = authedUser.uid;
       }
       if (avatar && quiz.status === 'lobby') {
         p.avatar = cleanAvatar(avatar);
@@ -753,6 +1872,7 @@ io.on('connection', (socket) => {
   });
 });
 
+loadAppDb();
 load();
 resumeAll();
 server.listen(PORT, '0.0.0.0', () => console.log(`WeLearn by Aspira running on http://localhost:${PORT}`));

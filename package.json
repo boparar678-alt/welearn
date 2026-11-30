@@ -7,7 +7,7 @@
     "start": "node server.js",
     "dev": "node server.js",
     "build": "npx tsc --noEmit && npx vite build",
-    "lint": "npx eslint firestore.rules && npx tsc --noEmit"
+    "lint": "npx tsc --noEmit"
   },
   "engines": {
     "node": ">=20"

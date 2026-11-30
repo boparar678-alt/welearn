@@ -12,7 +12,7 @@ import {
 import type { Course, CourseVideo, QuizAttempt, VideoProgress, VideoQuiz } from '../lib/types';
 
 export const CoursesPage: React.FC = () => {
-  const { firebaseUser, isAdmin } = useAuth();
+  const { user, isAdmin } = useAuth();
   const [courses, setCourses] = useState<Course[]>([]);
   const [videos, setVideos] = useState<CourseVideo[]>([]);
   const [quizzes, setQuizzes] = useState<VideoQuiz[]>([]);
@@ -22,7 +22,7 @@ export const CoursesPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState('All');
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!user) return;
     const unsubs = [
       subscribeCourses((data) => {
         setCourses(data);
@@ -30,11 +30,11 @@ export const CoursesPage: React.FC = () => {
       }, true),
       subscribeVideos(setVideos, true),
       subscribeVideoQuizzes(setQuizzes, true),
-      subscribeUserVideoProgress(firebaseUser.uid, setProgressMap),
-      subscribeUserQuizAttempts(firebaseUser.uid, setAttemptMap),
+      subscribeUserVideoProgress(user.uid, setProgressMap),
+      subscribeUserQuizAttempts(user.uid, setAttemptMap),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [firebaseUser]);
+  }, [user]);
 
   const quizById = useMemo(() => {
     const map: Record<string, VideoQuiz> = {};

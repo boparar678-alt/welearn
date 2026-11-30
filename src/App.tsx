@@ -15,7 +15,7 @@ import { QuizTabPage } from './pages/QuizTabPage';
 import { TakeQuizPage } from './pages/TakeQuizPage';
 
 const PortalLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, profile, loading, logout } = useAuth();
+  const { user, profile, loading, logout } = useAuth();
 
   if (loading) {
     return (
@@ -25,7 +25,7 @@ const PortalLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => 
     );
   }
 
-  if (!firebaseUser) {
+  if (!user) {
     return <LoginPage />;
   }
 

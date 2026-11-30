@@ -61,7 +61,7 @@ const TILE_COLORS = [
 
 export const LivePlayPage: React.FC = () => {
   const { code: paramCode = '' } = useParams();
-  const { firebaseUser, profile, getIdToken } = useAuth();
+  const { user, profile, getIdToken } = useAuth();
 
   const [codeInput, setCodeInput] = useState(paramCode.toUpperCase());
   const [nameInput, setNameInput] = useState(profile?.displayName || '');
@@ -208,7 +208,7 @@ export const LivePlayPage: React.FC = () => {
         launchCelebration();
       }
       if (
-        firebaseUser &&
+        user &&
         profile &&
         state.countsTowardLeaderboard &&
         you.answered > 0 &&
@@ -216,7 +216,7 @@ export const LivePlayPage: React.FC = () => {
       ) {
         scoreSavedRunRef.current = state.runId;
         void recordLiveScoreForPlayer({
-          uid: firebaseUser.uid,
+          uid: user.uid,
           displayName: profile.displayName || you.name,
           avatar: profile.avatar || you.avatar,
           runId: state.runId,
@@ -227,7 +227,7 @@ export const LivePlayPage: React.FC = () => {
         }).catch(() => {});
       }
     }
-  }, [state, you, firebaseUser, profile]);
+  }, [state, you, user, profile]);
 
   function handleJoinSubmit(e: React.FormEvent) {
     e.preventDefault();

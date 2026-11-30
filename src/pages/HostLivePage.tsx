@@ -88,7 +88,7 @@ const LETTERS = 'ABCDEF';
 
 export const HostLivePage: React.FC = () => {
   const { id = '' } = useParams();
-  const { firebaseUser } = useAuth();
+  const { user } = useAuth();
 
   const hostKey = useMemo(() => {
     const hash = typeof window !== 'undefined' ? window.location.hash : '';
@@ -180,7 +180,7 @@ export const HostLivePage: React.FC = () => {
         playFanfare();
         launchCelebration();
       }
-      if (firebaseUser && persistedRunRef.current !== state.runId) {
+      if (user && persistedRunRef.current !== state.runId) {
         persistedRunRef.current = state.runId;
         const standings: LiveStanding[] = state.leaderboard.map((row) => ({
           rank: row.rank,
@@ -197,13 +197,13 @@ export const HostLivePage: React.FC = () => {
           code: state.code,
           title: state.title,
           countsTowardLeaderboard: state.countsTowardLeaderboard,
-          hostUid: firebaseUser.uid,
+          hostUid: user.uid,
           totalQuestions: state.total,
           standings,
         }).catch(() => {});
       }
     }
-  }, [state, firebaseUser]);
+  }, [state, user]);
 
   const joinUrl = state
     ? `${window.location.origin}/join/${state.code}`

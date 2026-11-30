@@ -3,7 +3,7 @@ import { Link, NavLink } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 
 export const Navbar: React.FC = () => {
-  const { profile, isHost, signInWithGoogle } = useAuth();
+  const { profile, isHost } = useAuth();
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     `px-1 py-1 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors ${
@@ -56,13 +56,12 @@ export const Navbar: React.FC = () => {
               </span>
             </Link>
           ) : (
-            <button
-              type="button"
-              onClick={() => void signInWithGoogle()}
-              className="px-4 py-2 text-sm font-semibold text-white bg-[#2e3890] hover:bg-[#232b73] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            <Link
+              to="/courses"
+              className="px-4 py-2 text-sm font-semibold text-white bg-[#2e3890] hover:bg-[#232b73] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               Sign In
-            </button>
+            </Link>
           )}
         </div>
       </div>

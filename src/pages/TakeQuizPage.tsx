@@ -9,13 +9,13 @@ import {
   subscribeVideoQuizzes,
 } from '../lib/dbService';
 import { launchCelebration, playCorrect, playFanfare, playTap, playWrong } from '../lib/sfx';
-import type { AttemptAnswer, QuizAttempt, VideoProgress, VideoQuiz } from '../lib/types';
+import type { QuizAttempt, VideoProgress, VideoQuiz } from '../lib/types';
 
 const LETTERS = 'ABCDEF';
 
 export const TakeQuizPage: React.FC = () => {
   const { quizId = '' } = useParams();
-  const { firebaseUser, profile } = useAuth();
+  const { user, profile } = useAuth();
 
   const [quizzes, setQuizzes] = useState<VideoQuiz[]>([]);
   const [progressMap, setProgressMap] = useState<Record<string, VideoProgress>>({});
@@ -26,14 +26,14 @@ export const TakeQuizPage: React.FC = () => {
   const [justSubmitted, setJustSubmitted] = useState(false);
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!user) return;
     const unsubs = [
       subscribeVideoQuizzes(setQuizzes, false),
-      subscribeUserVideoProgress(firebaseUser.uid, setProgressMap),
-      subscribeUserQuizAttempts(firebaseUser.uid, setAttemptMap),
+      subscribeUserVideoProgress(user.uid, setProgressMap),
+      subscribeUserQuizAttempts(user.uid, setAttemptMap),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [firebaseUser]);
+  }, [user]);
 
   const quiz = quizzes.find((q) => q.id === quizId);
   const videoCompleted = quiz ? Boolean(progressMap[quiz.videoId]?.completed) : false;
@@ -93,45 +93,20 @@ export const TakeQuizPage: React.FC = () => {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!firebaseUser || !profile || !quiz || !allAnswered || submitting) return;
+    if (!user || !profile || !quiz || !allAnswered || submitting) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const answers: AttemptAnswer[] = quiz.questions.map((q, idx) => {
-        const choice = choices[idx];
-        const ok = choice === q.answer;
-        const pts = ok ? quiz.pointsPerQuestion : 0;
-        return {
-          qIndex: idx,
-          choice,
-          correctIndex: q.answer,
-          ok,
-          pts,
-        };
-      });
-      const correctCount = answers.filter((a) => a.ok).length;
-      const score = answers.reduce((sum, a) => sum + a.pts, 0);
-      const maxScore = quiz.questions.length * quiz.pointsPerQuestion;
-      const pct = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
-      const passed = pct >= quiz.passPercent;
-
-      await submitVideoQuizAttempt({
-        uid: firebaseUser.uid,
-        displayName: profile.displayName,
-        avatar: profile.avatar,
-        quiz,
-        answers,
-        score,
-        maxScore,
-        correctCount,
-        passed,
+      const { attempt } = await submitVideoQuizAttempt({
+        quizId: quiz.id,
+        choices,
       });
 
       setJustSubmitted(true);
-      if (passed) {
+      if (attempt.passed) {
         playFanfare();
         launchCelebration();
-      } else if (correctCount > 0) {
+      } else if (attempt.correctCount > 0) {
         playCorrect();
       } else {
         playWrong();

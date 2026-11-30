@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { LogOut, Save } from 'lucide-react';
+import { KeyRound, LogOut, Save } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { subscribeUserScoreEntries } from '../lib/dbService';
 import { getCurrentPeriod } from '../lib/periods';
 import { AVATAR_OPTIONS, type ScoreEntry } from '../lib/types';
 
 export const ProfilePage: React.FC = () => {
-  const { profile, updateMyProfile, logout } = useAuth();
+  const { profile, updateMyProfile, changeMyPassword, logout } = useAuth();
   const period = useMemo(() => getCurrentPeriod(), []);
 
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
@@ -15,6 +15,11 @@ export const ProfilePage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [pwdMessage, setPwdMessage] = useState<string | null>(null);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [pwdSaving, setPwdSaving] = useState(false);
   const [entries, setEntries] = useState<ScoreEntry[]>([]);
 
   useEffect(() => {
@@ -57,6 +62,23 @@ export const ProfilePage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Could not update profile.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handlePasswordChange(e: React.FormEvent) {
+    e.preventDefault();
+    setPwdSaving(true);
+    setPwdMessage(null);
+    setPwdError(null);
+    try {
+      await changeMyPassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setPwdMessage('Password updated.');
+    } catch (err) {
+      setPwdError(err instanceof Error ? err.message : 'Could not update password.');
+    } finally {
+      setPwdSaving(false);
     }
   }
 
@@ -172,6 +194,55 @@ export const ProfilePage: React.FC = () => {
         >
           <Save className="w-4 h-4" />
           {saving ? 'Saving...' : 'Save Changes'}
+        </button>
+      </form>
+
+      <form onSubmit={handlePasswordChange} className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+        <h2 className="font-display text-lg font-bold text-slate-900">Change Password</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label className="block space-y-1.5">
+            <span className="text-sm font-semibold text-slate-700">Current Password</span>
+            <input
+              type="password"
+              required
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#2e3890]"
+            />
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-sm font-semibold text-slate-700">New Password</span>
+            <input
+              type="password"
+              required
+              minLength={6}
+              maxLength={128}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="At least 6 characters"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#2e3890]"
+            />
+          </label>
+        </div>
+
+        {pwdMessage && (
+          <div className="px-4 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium">
+            {pwdMessage}
+          </div>
+        )}
+        {pwdError && (
+          <div className="px-4 py-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium">
+            {pwdError}
+          </div>
+        )}
+
+        <button
+          type="submit"
+          disabled={pwdSaving}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold cursor-pointer disabled:opacity-50"
+        >
+          <KeyRound className="w-4 h-4" />
+          {pwdSaving ? 'Updating...' : 'Update Password'}
         </button>
       </form>
 

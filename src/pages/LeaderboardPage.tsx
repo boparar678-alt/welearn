@@ -15,7 +15,7 @@ interface AggRow {
 }
 
 export const LeaderboardPage: React.FC = () => {
-  const { firebaseUser } = useAuth();
+  const { user } = useAuth();
   const currentPeriod = useMemo(() => getCurrentPeriod(), []);
 
   const [subTab, setSubTab] = useState<'quarter' | 'fy'>('quarter');
@@ -219,7 +219,7 @@ export const LeaderboardPage: React.FC = () => {
               <tbody className="divide-y divide-slate-100 text-sm">
                 {rows.map((r, idx) => {
                   const rank = idx + 1;
-                  const isMe = firebaseUser?.uid === r.userId;
+                  const isMe = user?.uid === r.userId;
                   return (
                     <tr
                       key={r.userId}

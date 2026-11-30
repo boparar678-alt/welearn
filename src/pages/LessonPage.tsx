@@ -15,7 +15,7 @@ import type { Course, CourseVideo, QuizAttempt, VideoProgress, VideoQuiz } from 
 
 export const LessonPage: React.FC = () => {
   const { courseId = '', videoId = '' } = useParams();
-  const { firebaseUser } = useAuth();
+  const { user } = useAuth();
 
   const [courses, setCourses] = useState<Course[]>([]);
   const [videos, setVideos] = useState<CourseVideo[]>([]);
@@ -24,16 +24,16 @@ export const LessonPage: React.FC = () => {
   const [attemptMap, setAttemptMap] = useState<Record<string, QuizAttempt>>({});
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!user) return;
     const unsubs = [
       subscribeCourses(setCourses, true),
       subscribeVideos(setVideos, true),
       subscribeVideoQuizzes(setQuizzes, true),
-      subscribeUserVideoProgress(firebaseUser.uid, setProgressMap),
-      subscribeUserQuizAttempts(firebaseUser.uid, setAttemptMap),
+      subscribeUserVideoProgress(user.uid, setProgressMap),
+      subscribeUserQuizAttempts(user.uid, setAttemptMap),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [firebaseUser]);
+  }, [user]);
 
   const course = courses.find((c) => c.id === courseId);
   const courseVideos = useMemo(
@@ -110,9 +110,9 @@ export const LessonPage: React.FC = () => {
         initialWatchedSeconds={progress?.watchedSeconds ?? 0}
         initialCompleted={isCompleted}
         onProgress={(payload) => {
-          if (!firebaseUser) return;
+          if (!user) return;
           void saveVideoProgress({
-            uid: firebaseUser.uid,
+            uid: user.uid,
             courseId: video.courseId,
             videoId: video.id,
             ...payload,
