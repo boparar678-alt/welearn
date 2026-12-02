@@ -73,3 +73,36 @@ export function formatFyLabel(fyKey: string): string {
   if (!m) return fyKey;
   return `FY ${m[1]}–${m[2]} (Apr ${m[1]} – Mar ${parseInt(m[1], 10) + 1})`;
 }
+
+export function getRecentQuarterKeys(count = 8, date: Date = new Date()): string[] {
+  const cur = getCurrentPeriod(date).quarterKey;
+  const m = /^FY(\d{4})-(\d{2})-Q([1-4])$/.exec(cur);
+  if (!m) return [cur];
+  let fyStart = parseInt(m[1], 10);
+  let q = parseInt(m[3], 10);
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const endShort = String((fyStart + 1) % 100).padStart(2, '0');
+    out.push(`FY${fyStart}-${endShort}-Q${q}`);
+    q -= 1;
+    if (q < 1) {
+      q = 4;
+      fyStart -= 1;
+    }
+  }
+  return out;
+}
+
+export function getRecentFyKeys(count = 4, date: Date = new Date()): string[] {
+  const cur = getCurrentPeriod(date).fyKey;
+  const m = /^FY(\d{4})-(\d{2})$/.exec(cur);
+  if (!m) return [cur];
+  const startYear = parseInt(m[1], 10);
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const y = startYear - i;
+    const endShort = String((y + 1) % 100).padStart(2, '0');
+    out.push(`FY${y}-${endShort}`);
+  }
+  return out;
+}

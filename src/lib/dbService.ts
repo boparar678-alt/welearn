@@ -3,6 +3,7 @@ import { createSocket, type ClientSocket } from './socket';
 import type {
   Course,
   CourseVideo,
+  LeaderboardHiddenEntry,
   LiveQuiz,
   LiveQuizRun,
   LiveStanding,
@@ -180,16 +181,20 @@ export function subscribeUserQuizAttempts(
   };
 }
 
-export function subscribeScoreEntries(onData: (entries: ScoreEntry[]) => void): Unsubscribe {
+export function subscribeScoreEntries(
+  onData: (entries: ScoreEntry[]) => void,
+  includeHidden = false
+): Unsubscribe {
   let active = true;
   const load = () => {
-    void apiFetch<{ items: ScoreEntry[] }>('/api/data/scores')
+    const qs = includeHidden ? '?includeHidden=1' : '';
+    void apiFetch<{ items: ScoreEntry[] }>(`/api/data/scores${qs}`)
       .then((res) => {
         if (active) onData(res.items || []);
       })
       .catch(() => {});
   };
-  const unsub = subscribeCollection(['scoreEntries'], load);
+  const unsub = subscribeCollection(['scoreEntries', 'leaderboardHidden'], load);
   return () => {
     active = false;
     unsub();
@@ -235,16 +240,20 @@ export function subscribeLiveQuizzes(
   };
 }
 
-export function subscribeLiveQuizRuns(onData: (runs: LiveQuizRun[]) => void): Unsubscribe {
+export function subscribeLiveQuizRuns(
+  onData: (runs: LiveQuizRun[]) => void,
+  includeHidden = false
+): Unsubscribe {
   let active = true;
   const load = () => {
-    void apiFetch<{ items: LiveQuizRun[] }>('/api/data/live-runs')
+    const qs = includeHidden ? '?includeHidden=1' : '';
+    void apiFetch<{ items: LiveQuizRun[] }>(`/api/data/live-runs${qs}`)
       .then((res) => {
         if (active) onData(res.items || []);
       })
       .catch(() => {});
   };
-  const unsub = subscribeCollection(['liveQuizRuns'], load);
+  const unsub = subscribeCollection(['liveQuizRuns', 'leaderboardHidden'], load);
   return () => {
     active = false;
     unsub();
@@ -261,6 +270,24 @@ export function subscribePublicProfiles(onData: (profiles: PublicProfile[]) => v
       .catch(() => {});
   };
   const unsub = subscribeCollection(['publicProfiles'], load);
+  return () => {
+    active = false;
+    unsub();
+  };
+}
+
+export function subscribeLeaderboardHidden(
+  onData: (items: LeaderboardHiddenEntry[]) => void
+): Unsubscribe {
+  let active = true;
+  const load = () => {
+    void apiFetch<{ items: LeaderboardHiddenEntry[] }>('/api/data/leaderboard-hidden')
+      .then((res) => {
+        if (active) onData(res.items || []);
+      })
+      .catch(() => {});
+  };
+  const unsub = subscribeCollection(['leaderboardHidden'], load);
   return () => {
     active = false;
     unsub();
@@ -537,6 +564,19 @@ export async function fetchUsersForAdmin(): Promise<UserPrivate[]> {
   return res.items || [];
 }
 
+export async function setLeaderboardHidden(params: {
+  key?: string;
+  displayName: string;
+  userId?: string;
+  hidden: boolean;
+}) {
+  await apiFetch('/api/admin/leaderboard-hidden', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  notifyLocalCollections(['leaderboardHidden']);
+}
+
 export async function exportServerBackup(): Promise<string> {
   const data = await apiFetch<Record<string, unknown>>('/api/admin/backup');
   return JSON.stringify(data, null, 2);
@@ -556,5 +596,6 @@ export async function importServerBackup(backupJson: Record<string, unknown>) {
     'liveQuizzes',
     'liveQuizRuns',
     'scoreEntries',
+    'leaderboardHidden',
   ]);
 }

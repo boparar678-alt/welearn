@@ -94,15 +94,7 @@ export const LessonPage: React.FC = () => {
         )}
       </div>
 
-      <div className="space-y-2">
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-          {video.title}
-        </h1>
-        {video.description && (
-          <p className="text-slate-600 text-sm sm:text-base">{video.description}</p>
-        )}
-      </div>
-
+      {/* Hero Video Player */}
       <VideoPlayer
         key={video.id}
         videoUrl={video.videoUrl}
@@ -120,10 +112,24 @@ export const LessonPage: React.FC = () => {
         }}
       />
 
+      {/* Heading & Description directly below the Hero Video */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-2">
+        <div className="text-xs font-semibold text-[#2e3890]">
+          {course?.title || 'Training Course'}
+          {video.durationLabel ? ` · ${video.durationLabel}` : ''}
+        </div>
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
+          {video.title}
+        </h1>
+        {video.description && (
+          <p className="text-slate-600 text-sm sm:text-base leading-relaxed">{video.description}</p>
+        )}
+      </div>
+
       {linkedQuiz && (
         <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="text-xs font-bold uppercase tracking-wider text-[#2e3890]">
+            <div className="text-xs font-semibold text-[#2e3890]">
               Post-Video Assessment
             </div>
             <h2 className="font-display text-lg font-bold text-slate-900">
@@ -137,7 +143,7 @@ export const LessonPage: React.FC = () => {
           {attempt ? (
             <Link
               to={`/quiz/take/${linkedQuiz.id}`}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors shrink-0"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors shrink-0 whitespace-nowrap"
             >
               <CheckCircle2 className="w-4 h-4" />
               Completed ({attempt.score}/{attempt.maxScore} pts) · Review
@@ -145,13 +151,13 @@ export const LessonPage: React.FC = () => {
           ) : isCompleted ? (
             <Link
               to={`/quiz/take/${linkedQuiz.id}`}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#e71d2e] text-white hover:bg-[#c81625] transition-colors shrink-0"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#e71d2e] text-white hover:bg-[#c81625] transition-colors shrink-0 whitespace-nowrap"
             >
               <ClipboardCheck className="w-4 h-4" />
               Start Post-Video Quiz
             </Link>
           ) : (
-            <div className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
+            <div className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-slate-100 text-slate-600 border border-slate-200 shrink-0 whitespace-nowrap">
               <Lock className="w-4 h-4" />
               Watch 90% of video to unlock
             </div>

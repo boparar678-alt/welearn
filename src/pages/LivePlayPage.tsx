@@ -246,14 +246,23 @@ export const LivePlayPage: React.FC = () => {
     }
 
     if (state.status === 'running' && state.phase === 'reveal' && revealedQRef.current !== state.qIndex) {
-      revealedQRef.current = state.qIndex;
-      if (you.answer?.ok === true) playCorrect();
-      else playWrong();
+      const hasAnswerData =
+        typeof state.answer === 'number' || typeof you.answer?.ok === 'boolean';
+      if (hasAnswerData) {
+        revealedQRef.current = state.qIndex;
+        const isCorrectReveal = Boolean(
+          you.answer &&
+            (you.answer.ok === true ||
+              (typeof state.answer === 'number' && you.answer.c === state.answer))
+        );
+        if (isCorrectReveal) playCorrect();
+        else playWrong();
 
-      if (you.rank && prevRankRef.current && you.rank < prevRankRef.current) {
-        playLeaderboardChange();
+        if (you.rank && prevRankRef.current && you.rank < prevRankRef.current) {
+          playLeaderboardChange();
+        }
+        if (you.rank) prevRankRef.current = you.rank;
       }
-      if (you.rank) prevRankRef.current = you.rank;
     }
 
     if (state.status === 'ended' && state.runId) {
@@ -301,6 +310,7 @@ export const LivePlayPage: React.FC = () => {
   function submitAnswer(choiceIdx: number) {
     if (!state || !socketRef.current || picking || you?.answer) return;
     setPicking(true);
+    unlockAudio();
     playTap();
     socketRef.current.emit(
       'player:answer',
@@ -544,11 +554,13 @@ export const LivePlayPage: React.FC = () => {
                       </span>
                     </div>
 
-                    {you?.answer?.ok ? (
+                    {you?.answer &&
+                    (you.answer.ok === true ||
+                      (typeof state.answer === 'number' && you.answer.c === state.answer)) ? (
                       <div className="space-y-2">
                         <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
                         <h2 className="font-display text-2xl font-extrabold text-emerald-800">
-                          Correct! +{you.answer.pts} pts
+                          Correct!{typeof you.answer.pts === 'number' ? ` +${you.answer.pts} pts` : ''}
                         </h2>
                       </div>
                     ) : (

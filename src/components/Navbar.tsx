@@ -1,16 +1,108 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  subscribeCourses,
+  subscribeLiveQuizzes,
+  subscribeUserQuizAttempts,
+  subscribeUserVideoProgress,
+  subscribeVideoQuizzes,
+  subscribeVideos,
+} from '../lib/dbService';
+import type {
+  Course,
+  CourseVideo,
+  LiveQuiz,
+  QuizAttempt,
+  VideoProgress,
+  VideoQuiz,
+} from '../lib/types';
 
 export const Navbar: React.FC = () => {
-  const { profile, isHost } = useAuth();
+  const { user, profile, isHost } = useAuth();
+
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [videos, setVideos] = useState<CourseVideo[]>([]);
+  const [videoQuizzes, setVideoQuizzes] = useState<VideoQuiz[]>([]);
+  const [liveQuizzes, setLiveQuizzes] = useState<LiveQuiz[]>([]);
+  const [progressMap, setProgressMap] = useState<Record<string, VideoProgress>>({});
+  const [attemptMap, setAttemptMap] = useState<Record<string, QuizAttempt>>({});
+
+  useEffect(() => {
+    if (!user || !profile) {
+      setCourses([]);
+      setVideos([]);
+      setVideoQuizzes([]);
+      setLiveQuizzes([]);
+      setProgressMap({});
+      setAttemptMap({});
+      return;
+    }
+    const unsubs = [
+      subscribeCourses(setCourses, true),
+      subscribeVideos(setVideos, true),
+      subscribeVideoQuizzes(setVideoQuizzes, true),
+      subscribeLiveQuizzes(setLiveQuizzes, true),
+      subscribeUserVideoProgress(user.uid, setProgressMap),
+      subscribeUserQuizAttempts(user.uid, setAttemptMap),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [user, profile]);
+
+  const pendingCoursesCount = useMemo(() => {
+    if (!profile) return 0;
+    const videosByCourse = new Map<string, CourseVideo[]>();
+    for (const v of videos) {
+      const list = videosByCourse.get(v.courseId) || [];
+      list.push(v);
+      videosByCourse.set(v.courseId, list);
+    }
+    let count = 0;
+    for (const c of courses) {
+      const list = videosByCourse.get(c.id) || [];
+      if (list.length > 0 && list.some((v) => !progressMap[v.id]?.completed)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [profile, courses, videos, progressMap]);
+
+  const pendingQuizzesCount = useMemo(() => {
+    if (!profile) return 0;
+    const publishedCourseIds = new Set(courses.map((c) => c.id));
+    const videoById = new Map<string, CourseVideo>();
+    for (const v of videos) {
+      if (publishedCourseIds.has(v.courseId)) videoById.set(v.id, v);
+    }
+    const pendingAssessments = videoQuizzes.filter((q) => {
+      const vid = videoById.get(q.videoId);
+      return Boolean(vid && publishedCourseIds.has(vid.courseId) && !attemptMap[q.id]);
+    }).length;
+    const openLiveCount = liveQuizzes.filter(
+      (lq) =>
+        lq.openOnQuizTab &&
+        Boolean(lq.activeCode) &&
+        (lq.status === 'lobby' || lq.status === 'running')
+    ).length;
+    return pendingAssessments + openLiveCount;
+  }, [profile, courses, videos, videoQuizzes, attemptMap, liveQuizzes]);
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
-    `px-1 py-1 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+    `inline-flex items-center gap-1.5 px-1 py-1 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors ${
       isActive
         ? 'text-[#2e3890] border-[#e71d2e] font-semibold'
         : 'text-slate-600 border-transparent hover:text-slate-900'
     }`;
+
+  const renderPendingBadge = (count: number, label: string) =>
+    count > 0 ? (
+      <span
+        aria-label={`${count} ${label}`}
+        className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#e71d2e] text-white text-[11px] font-bold leading-none tabular-nums shrink-0"
+      >
+        {count > 99 ? '99+' : count}
+      </span>
+    ) : null;
 
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
@@ -26,10 +118,12 @@ export const Navbar: React.FC = () => {
         {profile && (
           <nav className="hidden md:flex items-center gap-6" aria-label="Primary navigation">
             <NavLink to="/courses" className={linkClass}>
-              Courses
+              <span>Courses</span>
+              {renderPendingBadge(pendingCoursesCount, 'pending courses')}
             </NavLink>
             <NavLink to="/quiz" className={linkClass}>
-              Quiz
+              <span>Quiz</span>
+              {renderPendingBadge(pendingQuizzesCount, 'pending quizzes')}
             </NavLink>
             <NavLink to="/leaderboard" className={linkClass}>
               Leaderboard
@@ -72,10 +166,12 @@ export const Navbar: React.FC = () => {
           aria-label="Mobile navigation"
         >
           <NavLink to="/courses" className={linkClass}>
-            Courses
+            <span>Courses</span>
+            {renderPendingBadge(pendingCoursesCount, 'pending courses')}
           </NavLink>
           <NavLink to="/quiz" className={linkClass}>
-            Quiz
+            <span>Quiz</span>
+            {renderPendingBadge(pendingQuizzesCount, 'pending quizzes')}
           </NavLink>
           <NavLink to="/leaderboard" className={linkClass}>
             Leaderboard

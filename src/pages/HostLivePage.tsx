@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Check,
+  CheckCircle2,
+  Clock,
   Copy,
   Download,
   Eye,
@@ -17,6 +19,7 @@ import {
   UserX,
   Volume2,
   VolumeX,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { recordLiveQuizRunByHost, updateLiveQuizSession } from '../lib/dbService';
@@ -26,7 +29,9 @@ import {
   isSfxMuted,
   launchCelebration,
   playFanfare,
+  playLeaderboardChange,
   setSfxMuted,
+  unlockAudio,
 } from '../lib/sfx';
 import { createSocket } from '../lib/socket';
 import type { LiveStanding, QuizQuestion } from '../lib/types';
@@ -113,9 +118,9 @@ const LETTERS = 'ABCDEF';
 export const HostLivePage: React.FC = () => {
   const { id = '' } = useParams();
   const navigate = useNavigate();
-  const { user, isHost } = useAuth();
+  const { user, isHost, getIdToken } = useAuth();
 
-  const hostKey = useMemo(() => {
+  const initialHostKey = useMemo(() => {
     const hash = typeof window !== 'undefined' ? window.location.hash : '';
     const match = /key=([^&]+)/.exec(hash);
     if (match && match[1]) {
@@ -125,14 +130,15 @@ export const HostLivePage: React.FC = () => {
     return sessionStorage.getItem(`welearn_host_key_${id}`) || '';
   }, [id]);
 
+  const [hostKey, setHostKey] = useState(initialHostKey);
   const [state, setState] = useState<HostState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [muted, setMuted] = useState(isSfxMuted());
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedWa, setCopiedWa] = useState(false);
 
-  const [inspectorTab, setInspectorTab] = useState<'attempts' | 'leaderboard' | 'questions'>('attempts');
-  const [attemptSubTab, setAttemptSubTab] = useState<'attempted' | 'pending'>('attempted');
+  const [inspectorTab, setInspectorTab] = useState<'attempts' | 'questions'>('attempts');
+  const [attemptFilter, setAttemptFilter] = useState<'all' | 'correct' | 'wrong' | 'pending'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [secondsLeft, setSecondsLeft] = useState(0);
 
@@ -156,43 +162,63 @@ export const HostLivePage: React.FC = () => {
   const skewRef = useRef(0);
   const persistedRunRef = useRef<string>('');
   const celebratedRef = useRef<string>('');
+  const revealChimedQRef = useRef<number>(-1);
 
   useEffect(() => {
-    if (!id || !hostKey) {
-      setError('Missing host key. Launch this live quiz from the Live Quizzes Dashboard.');
+    setHostKey(initialHostKey);
+  }, [initialHostKey]);
+
+  useEffect(() => {
+    if (!id) {
+      setError('Missing live session ID.');
       return;
     }
 
+    let cancelled = false;
     const s = createSocket();
     socketRef.current = s;
 
-    const joinAsHost = () => {
-      s.emit('host:join', { id, key: hostKey }, (res: { ok?: boolean; error?: string; state?: HostState }) => {
-        if (res?.error) {
-          setError(res.error);
-          return;
+    const joinAsHost = async () => {
+      const idToken = await getIdToken().catch(() => null);
+      if (cancelled) return;
+      s.emit(
+        'host:join',
+        { id, key: initialHostKey, idToken },
+        (res: { ok?: boolean; error?: string; hostKey?: string; state?: HostState }) => {
+          if (cancelled) return;
+          if (res?.error) {
+            setError(res.error);
+            return;
+          }
+          if (res?.hostKey) {
+            setHostKey(res.hostKey);
+            sessionStorage.setItem(`welearn_host_key_${id}`, res.hostKey);
+          }
+          if (res?.state) {
+            skewRef.current = res.state.now - Date.now();
+            setState(res.state);
+            setError(null);
+          }
         }
-        if (res?.state) {
-          skewRef.current = res.state.now - Date.now();
-          setState(res.state);
-          setError(null);
-        }
-      });
+      );
     };
 
-    s.on('connect', joinAsHost);
+    s.on('connect', () => {
+      void joinAsHost();
+    });
     s.on('host:state', (next: HostState) => {
       skewRef.current = next.now - Date.now();
       setState(next);
     });
 
-    if (s.connected) joinAsHost();
+    if (s.connected) void joinAsHost();
 
     return () => {
+      cancelled = true;
       s.disconnect();
       socketRef.current = null;
     };
-  }, [id, hostKey]);
+  }, [id, initialHostKey]);
 
   useEffect(() => {
     if (state?.settings) {
@@ -220,6 +246,13 @@ export const HostLivePage: React.FC = () => {
 
   useEffect(() => {
     if (!state) return;
+    if (state.status === 'running' && state.phase === 'reveal' && revealChimedQRef.current !== state.qIndex) {
+      revealChimedQRef.current = state.qIndex;
+      playLeaderboardChange();
+    }
+    if (state.status === 'lobby') {
+      revealChimedQRef.current = -1;
+    }
     if (state.liveQuizId && state.status === 'running') {
       void updateLiveQuizSession(state.liveQuizId, {
         activeCode: state.code,
@@ -389,12 +422,22 @@ export const HostLivePage: React.FC = () => {
   const filteredLeaderboard = state.leaderboard.filter(
     (p) => !searchLower || p.name.toLowerCase().includes(searchLower)
   );
-  const filteredAttempts = (state.current?.attempts || []).filter(
-    (a) => !searchLower || a.name.toLowerCase().includes(searchLower)
-  );
-  const filteredNotAttempted = (state.current?.notAttempted || []).filter(
-    (p) => !searchLower || p.name.toLowerCase().includes(searchLower)
-  );
+  const allAttempts = state.current?.attempts || [];
+  const allNotAttempted = state.current?.notAttempted || [];
+  const correctAttempts = allAttempts.filter((a) => a.ok);
+  const wrongAttempts = allAttempts.filter((a) => !a.ok);
+
+  const filteredAttempts = allAttempts.filter((a) => {
+    if (searchLower && !a.name.toLowerCase().includes(searchLower)) return false;
+    if (attemptFilter === 'correct') return a.ok;
+    if (attemptFilter === 'wrong') return !a.ok;
+    if (attemptFilter === 'pending') return false;
+    return true;
+  });
+  const filteredNotAttempted =
+    attemptFilter === 'correct' || attemptFilter === 'wrong'
+      ? []
+      : allNotAttempted.filter((p) => !searchLower || p.name.toLowerCase().includes(searchLower));
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -497,7 +540,10 @@ export const HostLivePage: React.FC = () => {
                   <button
                     type="button"
                     disabled={state.players === 0}
-                    onClick={() => socketRef.current?.emit('host:start')}
+                    onClick={() => {
+                      unlockAudio();
+                      socketRef.current?.emit('host:start');
+                    }}
                     className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#e71d2e] hover:bg-[#c81625] disabled:opacity-45 text-white font-semibold text-sm cursor-pointer shrink-0"
                   >
                     <Play className="w-4 h-4" /> Start Quiz
@@ -836,138 +882,214 @@ export const HostLivePage: React.FC = () => {
               )}
             </div>
 
-            {/* 3-Tab Live Inspector */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setInspectorTab('attempts')}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                      inspectorTab === 'attempts'
-                        ? 'bg-[#2e3890] text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    Live Attempts ({state.current?.attempts.length || 0})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInspectorTab('leaderboard')}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                      inspectorTab === 'leaderboard'
-                        ? 'bg-[#2e3890] text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    Live Leaderboard ({state.leaderboard.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInspectorTab('questions')}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                      inspectorTab === 'questions'
-                        ? 'bg-[#2e3890] text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    Question Breakdown ({state.questions.length})
-                  </button>
-                </div>
-
-                {inspectorTab !== 'questions' && (
-                  <div className="relative w-full sm:w-56">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search participant..."
-                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {inspectorTab === 'attempts' && state.current && (
-                <div className="space-y-4">
-                  <div className="flex items-center gap-2">
+            {/* Side-by-Side Live Player Attempts (All Users) + Live Leaderboard */}
+            <div className="grid grid-cols-1 xl:grid-cols-5 gap-6 items-start">
+              {/* Left 3 cols: Live Attempts by ALL Users + Question Breakdown */}
+              <div className="xl:col-span-3 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setAttemptSubTab('attempted')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        attemptSubTab === 'attempted'
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-slate-100 text-slate-700'
+                      onClick={() => setInspectorTab('attempts')}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                        inspectorTab === 'attempts'
+                          ? 'bg-[#2e3890] text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      Attempted ({filteredAttempts.length})
+                      Live User Attempts ({allAttempts.length}/{state.players})
                     </button>
                     <button
                       type="button"
-                      onClick={() => setAttemptSubTab('pending')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        attemptSubTab === 'pending'
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-slate-100 text-slate-700'
+                      onClick={() => setInspectorTab('questions')}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                        inspectorTab === 'questions'
+                          ? 'bg-[#2e3890] text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      Not Attempted ({filteredNotAttempted.length})
+                      Question Breakdown ({state.questions.length})
                     </button>
                   </div>
 
-                  {attemptSubTab === 'attempted' ? (
-                    filteredAttempts.length === 0 ? (
-                      <p className="text-xs text-slate-500">No attempts recorded yet for this question.</p>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
-                        {filteredAttempts.map((a) => (
-                          <div
-                            key={a.pid}
-                            className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200"
-                          >
-                            <span className="font-semibold text-slate-800 truncate">
-                              {a.avatar} {a.name}
-                            </span>
-                            <span className={a.ok ? 'text-emerald-700 font-bold' : 'text-rose-600 font-bold'}>
-                              {LETTERS[a.c]} {a.ok ? `+${a.pts}` : '✗'} ({(a.ms / 1000).toFixed(1)}s)
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )
-                  ) : (
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      {filteredNotAttempted.map((p) => (
-                        <span
-                          key={p.pid}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 font-medium"
-                        >
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              p.online ? 'bg-emerald-500' : 'bg-slate-400'
-                            }`}
-                          />
-                          {p.avatar} {p.name}
-                        </span>
-                      ))}
+                  {inspectorTab === 'attempts' && (
+                    <div className="relative w-full sm:w-52">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Search participant..."
+                        className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                      />
                     </div>
                   )}
                 </div>
-              )}
 
-              {inspectorTab === 'leaderboard' && (
+                {inspectorTab === 'attempts' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAttemptFilter('all')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          attemptFilter === 'all'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        All Players ({allAttempts.length + allNotAttempted.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAttemptFilter('correct')}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          attemptFilter === 'correct'
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Correct ({correctAttempts.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAttemptFilter('wrong')}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          attemptFilter === 'wrong'
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100'
+                        }`}
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        Wrong ({wrongAttempts.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAttemptFilter('pending')}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          attemptFilter === 'pending'
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        Not Attempted ({allNotAttempted.length})
+                      </button>
+                    </div>
+
+                    {state.phase === 'countdown' ? (
+                      <p className="text-xs text-slate-500">
+                        Live attempts will appear as soon as Question 1 begins...
+                      </p>
+                    ) : filteredAttempts.length === 0 && filteredNotAttempted.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        No participants match this filter yet.
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b border-slate-200 bg-slate-50 font-bold uppercase text-slate-500">
+                              <th className="py-2.5 px-3">Participant</th>
+                              <th className="py-2.5 px-3">Option</th>
+                              <th className="py-2.5 px-3">Result</th>
+                              <th className="py-2.5 px-3 text-right">Time</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredAttempts.map((a) => (
+                              <tr
+                                key={a.pid}
+                                className={
+                                  a.ok
+                                    ? 'bg-emerald-50/60 hover:bg-emerald-50'
+                                    : 'bg-rose-50/60 hover:bg-rose-50'
+                                }
+                              >
+                                <td className="py-2.5 px-3 font-semibold text-slate-900">
+                                  {a.avatar} {a.name}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-700 max-w-[180px] truncate">
+                                  <span className="font-mono font-bold mr-1">{LETTERS[a.c]}.</span>
+                                  {state.question?.options[a.c] || ''}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {a.ok ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold">
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      Correct +{a.pts}
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold">
+                                      <XCircle className="w-3.5 h-3.5" />
+                                      Wrong
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                                  {(a.ms / 1000).toFixed(1)}s
+                                </td>
+                              </tr>
+                            ))}
+                            {filteredNotAttempted.map((p) => (
+                              <tr key={p.pid} className="bg-white text-slate-600">
+                                <td className="py-2.5 px-3 font-medium text-slate-800">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span
+                                      className={`w-2 h-2 rounded-full ${
+                                        p.online ? 'bg-emerald-500' : 'bg-slate-300'
+                                      }`}
+                                    />
+                                    {p.avatar} {p.name}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-400">—</td>
+                                <td className="py-2.5 px-3">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-medium">
+                                    <Clock className="w-3 h-3" />
+                                    {p.online ? 'Answering...' : 'Offline'}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right text-slate-400">—</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === 'questions' && (
+                  <QuestionBreakdownTable
+                    questions={state.questions}
+                    perQuestion={state.perQuestion}
+                    currentQ={state.qIndex}
+                    inspectedQ={inspectedQ}
+                    onInspect={inspectQuestionAttempts}
+                    onCloseInspect={() => setInspectedQ(null)}
+                  />
+                )}
+              </div>
+
+              {/* Right 2 cols: Always-visible Live Leaderboard */}
+              <div className="xl:col-span-2 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h3 className="font-display font-bold text-slate-900">
+                    Live Leaderboard ({state.leaderboard.length})
+                  </h3>
+                </div>
+
                 <div className="overflow-x-auto border border-slate-200 rounded-xl">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 font-bold uppercase text-slate-500">
-                        <th className="py-2.5 px-3">Rank</th>
+                        <th className="py-2.5 px-3">#</th>
                         <th className="py-2.5 px-3">Player</th>
-                        <th className="py-2.5 px-3 text-right">Correct</th>
-                        <th className="py-2.5 px-3 text-right">Attempted</th>
-                        <th className="py-2.5 px-3 text-right">Time</th>
+                        <th className="py-2.5 px-3 text-right">Right</th>
                         <th className="py-2.5 px-3 text-right">Score</th>
-                        <th className="py-2.5 px-3 text-right">Action</th>
+                        <th className="py-2.5 px-2 text-right"></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -977,29 +1099,29 @@ export const HostLivePage: React.FC = () => {
                           <td className="py-2.5 px-3 font-semibold text-slate-900">
                             <span className="inline-flex items-center gap-1.5">
                               <span
-                                className={`w-2 h-2 rounded-full ${
+                                className={`w-2 h-2 rounded-full shrink-0 ${
                                   row.online ? 'bg-emerald-500' : 'bg-slate-300'
                                 }`}
                               />
-                              {row.avatar} {row.name}
+                              <span className="truncate max-w-[130px]">
+                                {row.avatar} {row.name}
+                              </span>
                             </span>
                           </td>
-                          <td className="py-2.5 px-3 text-right tabular-nums">{row.correct}</td>
-                          <td className="py-2.5 px-3 text-right tabular-nums">{row.answered}</td>
-                          <td className="py-2.5 px-3 text-right tabular-nums text-slate-500">
-                            {((row.totalMs || 0) / 1000).toFixed(1)}s
+                          <td className="py-2.5 px-3 text-right tabular-nums text-slate-600">
+                            {row.correct}/{row.answered}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono font-bold text-[#2e3890] tabular-nums">
                             {row.score.toLocaleString()}
                           </td>
-                          <td className="py-2.5 px-3 text-right">
+                          <td className="py-2.5 px-2 text-right">
                             <button
                               type="button"
                               onClick={() => socketRef.current?.emit('host:kick', { pid: row.pid })}
                               className="text-slate-400 hover:text-rose-600 cursor-pointer"
                               title="Remove player"
                             >
-                              <UserX className="w-4 h-4" />
+                              <UserX className="w-3.5 h-3.5" />
                             </button>
                           </td>
                         </tr>
@@ -1007,18 +1129,7 @@ export const HostLivePage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
-              )}
-
-              {inspectorTab === 'questions' && (
-                <QuestionBreakdownTable
-                  questions={state.questions}
-                  perQuestion={state.perQuestion}
-                  currentQ={state.qIndex}
-                  inspectedQ={inspectedQ}
-                  onInspect={inspectQuestionAttempts}
-                  onCloseInspect={() => setInspectedQ(null)}
-                />
-              )}
+              </div>
             </div>
           </div>
         )}

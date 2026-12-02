@@ -2,29 +2,61 @@ const MUTE_KEY = 'welearn_sfx_muted';
 
 let ctx: AudioContext | null = null;
 let muted = typeof window !== 'undefined' && localStorage.getItem(MUTE_KEY) === '1';
+let gestureHooked = false;
 
-function getCtx(): AudioContext | null {
-  if (muted || typeof window === 'undefined') return null;
+function ensureAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
   if (!ctx) {
-    const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AC =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return null;
     ctx = new AC();
-  }
-  if (ctx.state === 'suspended') {
-    ctx.resume().catch(() => {});
   }
   return ctx;
 }
 
 export function unlockAudio() {
-  if (typeof window === 'undefined') return;
-  if (!ctx) {
-    const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (AC) ctx = new AC();
+  const c = ensureAudioContext();
+  if (!c) return;
+  if (c.state === 'suspended') {
+    c.resume().catch(() => {});
   }
-  if (ctx && ctx.state === 'suspended') {
-    ctx.resume().catch(() => {});
+  try {
+    // 1-sample silent buffer unlocks Web Audio output on iOS Safari / mobile browsers
+    const buf = c.createBuffer(1, 1, 22050);
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    src.connect(c.destination);
+    src.start(0);
+  } catch {
+    // ignore unlock failures
   }
+}
+
+if (typeof window !== 'undefined' && !gestureHooked) {
+  gestureHooked = true;
+  const onGesture = () => {
+    unlockAudio();
+  };
+  window.addEventListener('pointerdown', onGesture, { passive: true });
+  window.addEventListener('touchstart', onGesture, { passive: true });
+  window.addEventListener('keydown', onGesture, { passive: true });
+}
+
+function withAudio(fn: (c: AudioContext) => void) {
+  if (muted || typeof window === 'undefined') return;
+  const c = ensureAudioContext();
+  if (!c) return;
+  if (c.state === 'suspended') {
+    c.resume()
+      .then(() => {
+        if (!muted) fn(c);
+      })
+      .catch(() => {});
+    return;
+  }
+  fn(c);
 }
 
 function tone(
@@ -33,7 +65,7 @@ function tone(
   startOffset: number,
   dur: number,
   type: OscillatorType = 'sine',
-  gainPeak = 0.16,
+  gainPeak = 0.2,
   endFreq?: number
 ) {
   const now = c.currentTime + startOffset;
@@ -54,45 +86,45 @@ function tone(
 }
 
 export function playTap() {
-  const c = getCtx();
-  if (!c) return;
-  tone(c, 520, 0, 0.07, 'sine', 0.09, 680);
+  withAudio((c) => {
+    tone(c, 520, 0, 0.07, 'sine', 0.11, 680);
+  });
 }
 
 export function playCorrect() {
-  const c = getCtx();
-  if (!c) return;
-  tone(c, 523.25, 0.0, 0.14, 'triangle', 0.18);
-  tone(c, 659.25, 0.08, 0.14, 'triangle', 0.18);
-  tone(c, 783.99, 0.16, 0.16, 'triangle', 0.19);
-  tone(c, 1046.5, 0.25, 0.34, 'sine', 0.22);
+  withAudio((c) => {
+    tone(c, 523.25, 0.0, 0.14, 'triangle', 0.22);
+    tone(c, 659.25, 0.08, 0.14, 'triangle', 0.22);
+    tone(c, 783.99, 0.16, 0.16, 'triangle', 0.23);
+    tone(c, 1046.5, 0.25, 0.36, 'sine', 0.26);
+  });
 }
 
 export function playWrong() {
-  const c = getCtx();
-  if (!c) return;
-  tone(c, 220, 0.0, 0.18, 'sawtooth', 0.11, 175);
-  tone(c, 165, 0.16, 0.28, 'sawtooth', 0.12, 115);
-  tone(c, 165, 0.16, 0.28, 'triangle', 0.12, 115);
+  withAudio((c) => {
+    tone(c, 220, 0.0, 0.18, 'sawtooth', 0.14, 175);
+    tone(c, 165, 0.16, 0.3, 'sawtooth', 0.15, 115);
+    tone(c, 165, 0.16, 0.3, 'triangle', 0.15, 115);
+  });
 }
 
 export function playLeaderboardChange() {
-  const c = getCtx();
-  if (!c) return;
-  tone(c, 880, 0.0, 0.09, 'sine', 0.11);
-  tone(c, 1174.66, 0.07, 0.16, 'sine', 0.12);
+  withAudio((c) => {
+    tone(c, 880, 0.0, 0.09, 'sine', 0.13);
+    tone(c, 1174.66, 0.07, 0.16, 'sine', 0.14);
+  });
 }
 
 export function playFanfare() {
-  const c = getCtx();
-  if (!c) return;
-  tone(c, 523.25, 0.0, 0.14, 'triangle', 0.18);
-  tone(c, 659.25, 0.11, 0.14, 'triangle', 0.18);
-  tone(c, 783.99, 0.22, 0.14, 'triangle', 0.19);
-  tone(c, 1046.5, 0.34, 0.22, 'triangle', 0.22);
-  tone(c, 783.99, 0.52, 0.14, 'triangle', 0.17);
-  tone(c, 1046.5, 0.65, 0.65, 'triangle', 0.24);
-  tone(c, 523.25, 0.65, 0.65, 'sine', 0.14);
+  withAudio((c) => {
+    tone(c, 523.25, 0.0, 0.14, 'triangle', 0.2);
+    tone(c, 659.25, 0.11, 0.14, 'triangle', 0.2);
+    tone(c, 783.99, 0.22, 0.14, 'triangle', 0.21);
+    tone(c, 1046.5, 0.34, 0.22, 'triangle', 0.24);
+    tone(c, 783.99, 0.52, 0.14, 'triangle', 0.19);
+    tone(c, 1046.5, 0.65, 0.65, 'triangle', 0.26);
+    tone(c, 523.25, 0.65, 0.65, 'sine', 0.16);
+  });
 }
 
 export function isSfxMuted(): boolean {

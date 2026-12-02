@@ -4,6 +4,8 @@ import * as XLSX from 'xlsx';
 import {
   BookOpen,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   KeyRound,
   Radio,
@@ -27,7 +29,9 @@ import {
   importServerBackup,
   resetUserPasswordByAdmin,
   saveVideoQuiz,
+  setLeaderboardHidden,
   subscribeCourses,
+  subscribeLeaderboardHidden,
   subscribePublicProfiles,
   subscribeScoreEntries,
   subscribeVideoQuizzes,
@@ -37,9 +41,11 @@ import {
   updateVideo,
 } from '../lib/dbService';
 import { parseFile } from '../lib/parseQuestions';
+import { canonicalPlayerKey, preferredDisplayName } from '../lib/playerIdentity';
 import {
   type Course,
   type CourseVideo,
+  type LeaderboardHiddenEntry,
   type PublicProfile,
   type QuizQuestion,
   type ScoreEntry,
@@ -72,6 +78,7 @@ export const AdminPage: React.FC = () => {
   const [videoQuizzes, setVideoQuizzes] = useState<VideoQuiz[]>([]);
   const [scoreEntries, setScoreEntries] = useState<ScoreEntry[]>([]);
   const [publicProfiles, setPublicProfiles] = useState<PublicProfile[]>([]);
+  const [hiddenEntries, setHiddenEntries] = useState<LeaderboardHiddenEntry[]>([]);
   const [emailMap, setEmailMap] = useState<Record<string, string>>({});
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -82,8 +89,9 @@ export const AdminPage: React.FC = () => {
       subscribeCourses(setCourses, false),
       subscribeVideos(setVideos, false),
       subscribeVideoQuizzes(setVideoQuizzes, false),
-      subscribeScoreEntries(setScoreEntries),
+      subscribeScoreEntries(setScoreEntries, true),
       subscribePublicProfiles(setPublicProfiles),
+      subscribeLeaderboardHidden(setHiddenEntries),
     ];
     if (isAdmin) {
       fetchUsersForAdmin()
@@ -401,6 +409,43 @@ export const AdminPage: React.FC = () => {
     if (resultsFilter === 'all') return scoreEntries;
     return scoreEntries.filter((s) => s.sourceType === resultsFilter);
   }, [scoreEntries, resultsFilter]);
+
+  const { hiddenKeySet, hiddenUidSet } = useMemo(() => {
+    const keys = new Set<string>();
+    const uids = new Set<string>();
+    for (const h of hiddenEntries) {
+      if (h.key) keys.add(h.key);
+      const c = canonicalPlayerKey(h.displayName);
+      if (c) keys.add(c);
+      if (h.userId) uids.add(h.userId);
+    }
+    return { hiddenKeySet: keys, hiddenUidSet: uids };
+  }, [hiddenEntries]);
+
+  const guestLeaderboardParticipants = useMemo(() => {
+    const registeredKeys = new Set(
+      publicProfiles.map((p) => canonicalPlayerKey(p.displayName)).filter(Boolean)
+    );
+    const registeredUids = new Set(publicProfiles.map((p) => p.uid));
+    const map = new Map<string, { key: string; displayName: string; avatar: string; points: number }>();
+    for (const s of scoreEntries) {
+      if (registeredUids.has(s.userId)) continue;
+      const key = canonicalPlayerKey(s.displayName) || s.userId;
+      if (!key || registeredKeys.has(key)) continue;
+      const existing = map.get(key);
+      if (existing) {
+        existing.points += s.points;
+      } else {
+        map.set(key, {
+          key,
+          displayName: preferredDisplayName(s.displayName),
+          avatar: s.avatar || '🦊',
+          points: s.points,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.points - a.points);
+  }, [publicProfiles, scoreEntries]);
 
   if (!isHost) {
     return (
@@ -933,6 +978,7 @@ export const AdminPage: React.FC = () => {
                     <th className="py-3 px-4">Quiz</th>
                     <th className="py-3 px-4">Type</th>
                     <th className="py-3 px-4">Period</th>
+                    <th className="py-3 px-4 text-right">Correct</th>
                     <th className="py-3 px-4 text-right">Points</th>
                     <th className="py-3 px-4 text-right">Action</th>
                   </tr>
@@ -948,8 +994,11 @@ export const AdminPage: React.FC = () => {
                         {s.sourceType === 'video_quiz' ? 'Video Quiz' : 'Live Quiz'}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-500">{s.quarterKey}</td>
+                      <td className="py-3 px-4 text-right tabular-nums text-xs font-semibold text-slate-700">
+                        {s.correctCount > 0 ? `${s.correctCount}/${s.totalQuestions}` : `—/${s.totalQuestions}`}
+                      </td>
                       <td className="py-3 px-4 text-right font-mono font-bold text-[#2e3890] tabular-nums">
-                        {s.points}
+                        {s.points.toLocaleString()}
                       </td>
                       <td className="py-3 px-4 text-right">
                         {s.sourceType === 'video_quiz' && (
@@ -989,7 +1038,7 @@ export const AdminPage: React.FC = () => {
                   ))}
                   {filteredScores.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-500">
+                      <td colSpan={7} className="py-8 text-center text-slate-500">
                         No quiz scores recorded yet.
                       </td>
                     </tr>
@@ -1003,125 +1052,264 @@ export const AdminPage: React.FC = () => {
 
       {/* ---------------- TAB 4: USERS & ROLES ---------------- */}
       {tab === 'users' && isAdmin && (
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-4">User</th>
-                  <th className="py-3 px-4">Department</th>
-                  <th className="py-3 px-4">Role</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Password</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {publicProfiles.map((u) => (
-                  <tr key={u.uid}>
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-slate-900">
-                        {u.avatar} {u.displayName}
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-4">User</th>
+                    <th className="py-3 px-4">Department</th>
+                    <th className="py-3 px-4">Role</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Hide on Leaderboard</th>
+                    <th className="py-3 px-4 text-right">Password</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {publicProfiles.map((u) => {
+                    const userKey = canonicalPlayerKey(u.displayName) || u.uid;
+                    const isHiddenOnLb = hiddenUidSet.has(u.uid) || hiddenKeySet.has(userKey);
+                    return (
+                      <tr key={u.uid}>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-900">
+                            {u.avatar} {u.displayName}
+                          </div>
+                          {emailMap[u.uid] && (
+                            <div className="text-xs text-slate-500">{emailMap[u.uid]}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-slate-600">{u.department || '—'}</td>
+                        <td className="py-3 px-4">
+                          <select
+                            value={u.role}
+                            disabled={u.uid === user?.uid}
+                            onChange={(e) => {
+                              if (!user) return;
+                              const nextRole = e.target.value as UserRole;
+                              void updateUserRoleAndStatus(user.uid, u.uid, nextRole, u.disabled)
+                                .then(() => notify(`Updated ${u.displayName} role to ${nextRole}.`))
+                                .catch(fail);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                          >
+                            <option value="employee">Employee</option>
+                            <option value="host">Host</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                        </td>
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            disabled={u.uid === user?.uid}
+                            onClick={() => {
+                              if (!user) return;
+                              void updateUserRoleAndStatus(user.uid, u.uid, u.role, !u.disabled)
+                                .then(() =>
+                                  notify(`${u.displayName} ${!u.disabled ? 'disabled' : 're-enabled'}.`)
+                                )
+                                .catch(fail);
+                            }}
+                            className={`px-3 py-1 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-40 ${
+                              u.disabled
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            {u.disabled ? 'Disabled' : 'Active'}
+                          </button>
+                        </td>
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isHiddenOnLb}
+                            onClick={() => {
+                              void setLeaderboardHidden({
+                                key: userKey,
+                                displayName: u.displayName,
+                                userId: u.uid,
+                                hidden: !isHiddenOnLb,
+                              })
+                                .then(() =>
+                                  notify(
+                                    !isHiddenOnLb
+                                      ? `${u.displayName} hidden: name & scores excluded from Quarterly & Yearly Leaderboards.`
+                                      : `${u.displayName} restored to Leaderboard.`
+                                  )
+                                )
+                                .catch(fail);
+                            }}
+                            className="inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                          >
+                            <span
+                              className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                                isHiddenOnLb ? 'bg-[#e71d2e]' : 'bg-slate-300'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                  isHiddenOnLb ? 'translate-x-4.5' : 'translate-x-1'
+                                }`}
+                              />
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                isHiddenOnLb ? 'text-[#e71d2e]' : 'text-slate-600'
+                              }`}
+                            >
+                              {isHiddenOnLb ? (
+                                <>
+                                  <EyeOff className="w-3.5 h-3.5" /> Hidden
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="w-3.5 h-3.5" /> Shown
+                                </>
+                              )}
+                            </span>
+                          </button>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {resetPwdUid === u.uid ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <input
+                                type="password"
+                                minLength={6}
+                                maxLength={128}
+                                value={resetPwdValue}
+                                onChange={(e) => setResetPwdValue(e.target.value)}
+                                placeholder="Temp password"
+                                className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void resetUserPasswordByAdmin(u.uid, resetPwdValue)
+                                    .then(() => {
+                                      setResetPwdUid(null);
+                                      setResetPwdValue('');
+                                      notify(`Password reset for ${u.displayName}.`);
+                                    })
+                                    .catch(fail);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-[#2e3890] text-white text-xs font-semibold cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetPwdUid(null);
+                                  setResetPwdValue('');
+                                }}
+                                className="px-2 py-1 text-xs text-slate-500 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetPwdUid(u.uid);
+                                setResetPwdValue('');
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#2e3890] hover:underline cursor-pointer"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" /> Reset Password
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {guestLeaderboardParticipants.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  Live-Quiz-Only Participants (Leaderboard Visibility)
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Participants who joined live quizzes without a full portal account. Hidden participants stay hidden across all future live quizzes until you restore them.
+                </p>
+              </div>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                {guestLeaderboardParticipants.map((g) => {
+                  const isHiddenOnLb = hiddenKeySet.has(g.key);
+                  return (
+                    <div
+                      key={g.key}
+                      className="px-4 py-3 flex items-center justify-between gap-3 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 truncate">
+                          {g.avatar} {g.displayName}
+                        </div>
+                        <div className="text-xs text-slate-500 tabular-nums">
+                          {g.points.toLocaleString()} total pts
+                        </div>
                       </div>
-                      {emailMap[u.uid] && (
-                        <div className="text-xs text-slate-500">{emailMap[u.uid]}</div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-slate-600">{u.department || '—'}</td>
-                    <td className="py-3 px-4">
-                      <select
-                        value={u.role}
-                        disabled={u.uid === user?.uid}
-                        onChange={(e) => {
-                          if (!user) return;
-                          const nextRole = e.target.value as UserRole;
-                          void updateUserRoleAndStatus(user.uid, u.uid, nextRole, u.disabled)
-                            .then(() => notify(`Updated ${u.displayName} role to ${nextRole}.`))
-                            .catch(fail);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
-                      >
-                        <option value="employee">Employee</option>
-                        <option value="host">Host</option>
-                        <option value="admin">Admin</option>
-                      </select>
-                    </td>
-                    <td className="py-3 px-4">
                       <button
                         type="button"
-                        disabled={u.uid === user?.uid}
+                        role="switch"
+                        aria-checked={isHiddenOnLb}
                         onClick={() => {
-                          if (!user) return;
-                          void updateUserRoleAndStatus(user.uid, u.uid, u.role, !u.disabled)
+                          void setLeaderboardHidden({
+                            key: g.key,
+                            displayName: g.displayName,
+                            hidden: !isHiddenOnLb,
+                          })
                             .then(() =>
-                              notify(`${u.displayName} ${!u.disabled ? 'disabled' : 're-enabled'}.`)
+                              notify(
+                                !isHiddenOnLb
+                                  ? `${g.displayName} hidden: name & scores excluded from Quarterly & Yearly Leaderboards.`
+                                  : `${g.displayName} restored to Leaderboard.`
+                              )
                             )
                             .catch(fail);
                         }}
-                        className={`px-3 py-1 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-40 ${
-                          u.disabled
-                            ? 'bg-rose-50 text-rose-700 border-rose-200'
-                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        }`}
+                        className="inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                       >
-                        {u.disabled ? 'Disabled' : 'Active'}
-                      </button>
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      {resetPwdUid === u.uid ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <input
-                            type="password"
-                            minLength={6}
-                            maxLength={128}
-                            value={resetPwdValue}
-                            onChange={(e) => setResetPwdValue(e.target.value)}
-                            placeholder="Temp password"
-                            className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 text-xs"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void resetUserPasswordByAdmin(u.uid, resetPwdValue)
-                                .then(() => {
-                                  setResetPwdUid(null);
-                                  setResetPwdValue('');
-                                  notify(`Password reset for ${u.displayName}.`);
-                                })
-                                .catch(fail);
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-[#2e3890] text-white text-xs font-semibold cursor-pointer"
-                          >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResetPwdUid(null);
-                              setResetPwdValue('');
-                            }}
-                            className="px-2 py-1 text-xs text-slate-500 cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setResetPwdUid(u.uid);
-                            setResetPwdValue('');
-                          }}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#2e3890] hover:underline cursor-pointer"
+                        <span
+                          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                            isHiddenOnLb ? 'bg-[#e71d2e]' : 'bg-slate-300'
+                          }`}
                         >
-                          <KeyRound className="w-3.5 h-3.5" /> Reset Password
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                              isHiddenOnLb ? 'translate-x-4.5' : 'translate-x-1'
+                            }`}
+                          />
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                            isHiddenOnLb ? 'text-[#e71d2e]' : 'text-slate-600'
+                          }`}
+                        >
+                          {isHiddenOnLb ? (
+                            <>
+                              <EyeOff className="w-3.5 h-3.5" /> Hidden
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="w-3.5 h-3.5" /> Shown
+                            </>
+                          )}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

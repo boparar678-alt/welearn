@@ -1,8 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BookOpen, CheckCircle2, ClipboardCheck, Lock, PlayCircle, Settings } from 'lucide-react';
+import {
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  ClipboardCheck,
+  Lock,
+  Play,
+  Settings,
+} from 'lucide-react';
+import { VideoPlayer, extractYouTubeId } from '../components/VideoPlayer';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  saveVideoProgress,
   subscribeCourses,
   subscribeUserQuizAttempts,
   subscribeUserVideoProgress,
@@ -20,6 +30,9 @@ export const CoursesPage: React.FC = () => {
   const [attemptMap, setAttemptMap] = useState<Record<string, QuizAttempt>>({});
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState('All');
+  const [selectedVideoId, setSelectedVideoId] = useState<string>('');
+  const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
+  const heroRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -42,6 +55,12 @@ export const CoursesPage: React.FC = () => {
     return map;
   }, [quizzes]);
 
+  const courseById = useMemo(() => {
+    const map: Record<string, Course> = {};
+    for (const c of courses) map[c.id] = c;
+    return map;
+  }, [courses]);
+
   const videosByCourse = useMemo(() => {
     const map: Record<string, CourseVideo[]> = {};
     for (const v of videos) {
@@ -53,6 +72,15 @@ export const CoursesPage: React.FC = () => {
     }
     return map;
   }, [videos]);
+
+  const orderedPublishedVideos = useMemo(() => {
+    const ordered: CourseVideo[] = [];
+    for (const c of courses) {
+      const list = videosByCourse[c.id] || [];
+      for (const v of list) ordered.push(v);
+    }
+    return ordered;
+  }, [courses, videosByCourse]);
 
   const categories = useMemo(() => {
     const set = new Set<string>(['All']);
@@ -67,31 +95,94 @@ export const CoursesPage: React.FC = () => {
     return courses.filter((c) => c.category === selectedCategory);
   }, [courses, selectedCategory]);
 
-  const totalVideos = videos.length;
-  const watchedVideos = videos.filter((v) => progressMap[v.id]?.completed).length;
+  const filteredOrderedVideos = useMemo(() => {
+    const ordered: CourseVideo[] = [];
+    for (const c of filteredCourses) {
+      const list = videosByCourse[c.id] || [];
+      for (const v of list) ordered.push(v);
+    }
+    return ordered;
+  }, [filteredCourses, videosByCourse]);
+
+  useEffect(() => {
+    if (filteredOrderedVideos.length === 0) {
+      setSelectedVideoId('');
+      return;
+    }
+    const stillValid = filteredOrderedVideos.some((v) => v.id === selectedVideoId);
+    if (!stillValid) {
+      const firstPending =
+        filteredOrderedVideos.find((v) => !progressMap[v.id]?.completed) ||
+        filteredOrderedVideos[0];
+      setSelectedVideoId(firstPending.id);
+    }
+  }, [filteredOrderedVideos, selectedVideoId, progressMap]);
+
+  const activeVideo = useMemo(
+    () =>
+      filteredOrderedVideos.find((v) => v.id === selectedVideoId) ||
+      filteredOrderedVideos[0] ||
+      orderedPublishedVideos[0],
+    [filteredOrderedVideos, orderedPublishedVideos, selectedVideoId]
+  );
+
+  const activeCourse = activeVideo ? courseById[activeVideo.courseId] : undefined;
+  const activeCourseVideos = activeCourse ? videosByCourse[activeCourse.id] || [] : [];
+  const activeCourseIdx = activeVideo
+    ? activeCourseVideos.findIndex((v) => v.id === activeVideo.id)
+    : -1;
+  const nextVideoInCourse =
+    activeCourseIdx >= 0 && activeCourseIdx < activeCourseVideos.length - 1
+      ? activeCourseVideos[activeCourseIdx + 1]
+      : undefined;
+
+  const activeProgress = activeVideo ? progressMap[activeVideo.id] : undefined;
+  const activeCompleted = Boolean(activeProgress?.completed);
+  const activeQuiz = activeVideo?.quizId ? quizById[activeVideo.quizId] : undefined;
+  const activeAttempt = activeQuiz ? attemptMap[activeQuiz.id] : undefined;
+
+  const totalVideos = orderedPublishedVideos.length;
+  const watchedVideos = orderedPublishedVideos.filter((v) => progressMap[v.id]?.completed).length;
+  const pendingCoursesCount = courses.filter((c) => {
+    const list = videosByCourse[c.id] || [];
+    return list.length > 0 && list.some((v) => !progressMap[v.id]?.completed);
+  }).length;
+
+  function selectLessonForHero(videoId: string) {
+    setSelectedVideoId(videoId);
+    heroRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+      {/* Page Title & Simple Progress Summary */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            Training Courses
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
+            Video Courses
           </h1>
           <p className="text-slate-600 text-sm sm:text-base">
-            Watch each lesson through to at least 90% to unlock its post-video quiz and earn leaderboard points.
+            Watch the featured training video below, then complete its assessment to earn points.
           </p>
         </div>
 
-        <div className="flex items-center gap-4 bg-white border border-slate-200 rounded-xl px-4 py-2.5 shrink-0">
-          <div className="text-right">
-            <div className="text-xs font-medium text-slate-500">Lessons Completed</div>
-            <div className="font-display text-lg font-bold text-[#2e3890] tabular-nums">
-              {watchedVideos} / {totalVideos}
-            </div>
+        {totalVideos > 0 && (
+          <div className="flex items-center gap-3 text-xs sm:text-sm text-slate-600 shrink-0 tabular-nums">
+            <span>
+              <strong className="text-slate-900">{watchedVideos}</strong> / {totalVideos} lessons watched
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              <strong className={pendingCoursesCount > 0 ? 'text-[#e71d2e]' : 'text-emerald-700'}>
+                {pendingCoursesCount}
+              </strong>{' '}
+              courses pending
+            </span>
           </div>
-        </div>
+        )}
       </div>
 
+      {/* Category Filter Buttons (Only shown when there is more than 1 category) */}
       {categories.length > 2 && (
         <div className="flex flex-wrap items-center gap-2">
           {categories.map((cat) => (
@@ -99,7 +190,7 @@ export const CoursesPage: React.FC = () => {
               key={cat}
               type="button"
               onClick={() => setSelectedCategory(cat)}
-              className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold border transition-colors cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 selectedCategory === cat
                   ? 'bg-[#2e3890] text-white border-[#2e3890]'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -112,149 +203,327 @@ export const CoursesPage: React.FC = () => {
       )}
 
       {loading ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-slate-500">
+        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-slate-500">
           Loading courses...
         </div>
       ) : filteredCourses.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-4">
           <BookOpen className="w-10 h-10 text-slate-400 mx-auto" />
           <div className="space-y-1">
             <h2 className="font-display text-lg font-bold text-slate-900">No published courses yet</h2>
             <p className="text-sm text-slate-600 max-w-md mx-auto">
-              Courses and video lessons published by your training administrators will appear here.
+              Video courses published by your training administrators will appear here.
             </p>
           </div>
           {isAdmin && (
             <Link
               to="/admin?tab=courses"
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#2e3890] hover:bg-[#232b73] rounded-lg transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#2e3890] hover:bg-[#232b73] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Settings className="w-4 h-4" />
-              Create Your First Course
+              Add Your First Video Course
             </Link>
           )}
         </div>
       ) : (
-        <div className="space-y-6">
-          {filteredCourses.map((course) => {
-            const list = videosByCourse[course.id] || [];
-            const doneCount = list.filter((v) => progressMap[v.id]?.completed).length;
+        <>
+          {/* HERO VIDEO PLAYER + HEADING & DESCRIPTION BELOW */}
+          {activeVideo && (
+            <section
+              ref={heroRef}
+              className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
+            >
+              <div className="p-4 sm:p-6 pb-0">
+                <VideoPlayer
+                  key={activeVideo.id}
+                  videoUrl={activeVideo.videoUrl}
+                  title={activeVideo.title}
+                  initialWatchedSeconds={activeProgress?.watchedSeconds ?? 0}
+                  initialCompleted={activeCompleted}
+                  onProgress={(payload) => {
+                    if (!user) return;
+                    void saveVideoProgress({
+                      uid: user.uid,
+                      courseId: activeVideo.courseId,
+                      videoId: activeVideo.id,
+                      ...payload,
+                    });
+                  }}
+                />
+              </div>
 
-            return (
-              <section
-                key={course.id}
-                className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
-              >
-                <div className="p-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-[#2e3890]">
-                      {course.category || 'Training'}
-                    </div>
-                    <h2 className="font-display text-xl font-bold text-slate-900">
-                      {course.title}
-                    </h2>
-                    {course.description && (
-                      <p className="text-sm text-slate-600 max-w-3xl">{course.description}</p>
-                    )}
-                  </div>
-                  <div className="text-sm font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 shrink-0 tabular-nums">
-                    {doneCount} / {list.length} lessons watched
-                  </div>
+              {/* Heading, Metadata & Description directly BELOW the Hero Video */}
+              <div className="p-5 sm:p-7 space-y-4">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
+                  <span className="font-semibold text-[#2e3890]">
+                    {activeCourse?.title || 'Training Course'}
+                  </span>
+                  {activeCourse?.category && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{activeCourse.category}</span>
+                    </>
+                  )}
+                  {activeVideo.durationLabel && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{activeVideo.durationLabel}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className={activeCompleted ? 'text-emerald-700 font-semibold' : 'text-slate-600'}>
+                    {activeCompleted ? 'Watched' : `${activeProgress?.percentWatched ?? 0}% watched`}
+                  </span>
                 </div>
 
-                {list.length === 0 ? (
-                  <div className="p-6 text-sm text-slate-500">
-                    No video lessons have been published in this course yet.
+                <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+                  <div className="space-y-2 max-w-3xl">
+                    <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight text-balance">
+                      {activeVideo.title}
+                    </h2>
+                    <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                      {activeVideo.description ||
+                        activeCourse?.description ||
+                        'Watch at least 90% of this video lesson to unlock its post-video assessment.'}
+                    </p>
                   </div>
-                ) : (
-                  <div className="divide-y divide-slate-100">
-                    {list.map((video, idx) => {
-                      const prog = progressMap[video.id];
-                      const watched = Boolean(prog?.completed);
-                      const pct = prog?.percentWatched ?? 0;
-                      const linkedQuiz = video.quizId ? quizById[video.quizId] : undefined;
-                      const attempt = linkedQuiz ? attemptMap[linkedQuiz.id] : undefined;
 
-                      return (
-                        <div
-                          key={video.id}
-                          className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    {activeQuiz &&
+                      (activeAttempt ? (
+                        <Link
+                          to={`/quiz/take/${activeQuiz.id}`}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
                         >
-                          <div className="flex items-start gap-4 min-w-0">
-                            <div
-                              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 font-display font-bold text-sm ${
-                                watched
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : 'bg-[#2e3890]/10 text-[#2e3890]'
-                              }`}
+                          <CheckCircle2 className="w-4 h-4" />
+                          Assessment Completed ({activeAttempt.score}/{activeAttempt.maxScore})
+                        </Link>
+                      ) : activeCompleted ? (
+                        <Link
+                          to={`/quiz/take/${activeQuiz.id}`}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#e71d2e] hover:bg-[#c81625] text-white transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <ClipboardCheck className="w-4 h-4" />
+                          Take Post-Video Quiz
+                        </Link>
+                      ) : (
+                        <span className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap shrink-0">
+                          <Lock className="w-4 h-4" />
+                          Watch 90% to Unlock Quiz
+                        </span>
+                      ))}
+
+                    {nextVideoInCourse && (
+                      <button
+                        type="button"
+                        onClick={() => selectLessonForHero(nextVideoInCourse.id)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Next Lesson
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* ALL COURSES & VIDEO LESSONS GRID */}
+          <div className="space-y-8">
+            {filteredCourses.map((course) => {
+              const list = videosByCourse[course.id] || [];
+              const doneCount = list.filter((v) => progressMap[v.id]?.completed).length;
+              const coursePending = list.length > 0 && doneCount < list.length;
+
+              return (
+                <section key={course.id} className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-slate-200 pb-3">
+                    <div className="space-y-1">
+                      <div className="text-xs font-semibold text-[#2e3890]">
+                        {course.category || 'Training'}
+                        <span aria-hidden="true"> · </span>
+                        <span className={coursePending ? 'text-[#e71d2e]' : 'text-emerald-700'}>
+                          {list.length === 0
+                            ? 'No videos yet'
+                            : coursePending
+                            ? `${list.length - doneCount} pending`
+                            : 'Course completed'}
+                        </span>
+                      </div>
+                      <h2 className="font-display text-xl font-bold text-slate-900">
+                        {course.title}
+                      </h2>
+                      {course.description && (
+                        <p className="text-sm text-slate-600 max-w-3xl">{course.description}</p>
+                      )}
+                    </div>
+                    <div className="text-xs font-semibold text-slate-600 tabular-nums shrink-0">
+                      {doneCount} / {list.length} lessons watched
+                    </div>
+                  </div>
+
+                  {list.length === 0 ? (
+                    <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
+                      No video lessons have been added to this course yet.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                      {list.map((video, idx) => {
+                        const prog = progressMap[video.id];
+                        const watched = Boolean(prog?.completed);
+                        const pct = prog?.percentWatched ?? 0;
+                        const linkedQuiz = video.quizId ? quizById[video.quizId] : undefined;
+                        const attempt = linkedQuiz ? attemptMap[linkedQuiz.id] : undefined;
+                        const isPlayingNow = activeVideo?.id === video.id;
+                        const ytId = extractYouTubeId(video.videoUrl);
+                        const thumbUrl = ytId
+                          ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`
+                          : null;
+                        const thumbBroken = failedThumbs[video.id];
+
+                        return (
+                          <article
+                            key={video.id}
+                            className={`bg-white border rounded-2xl overflow-hidden flex flex-col transition-all ${
+                              isPlayingNow
+                                ? 'border-[#2e3890] ring-2 ring-[#2e3890]/20'
+                                : 'border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            {/* Video Thumbnail / Preview Hero on top of card */}
+                            <button
+                              type="button"
+                              onClick={() => selectLessonForHero(video.id)}
+                              className="relative aspect-video w-full bg-slate-900 overflow-hidden group cursor-pointer text-left block"
                             >
-                              {watched ? <CheckCircle2 className="w-5 h-5" /> : idx + 1}
-                            </div>
-                            <div className="min-w-0 space-y-1">
-                              <Link
-                                to={`/courses/${course.id}/lessons/${video.id}`}
-                                className="font-display font-bold text-slate-900 hover:text-[#2e3890] transition-colors block truncate"
-                              >
-                                {video.title}
-                              </Link>
-                              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                                {video.durationLabel && <span>{video.durationLabel}</span>}
-                                <span className="tabular-nums">
-                                  {watched ? 'Video completed' : `${pct}% watched`}
+                              {thumbUrl && !thumbBroken ? (
+                                <img
+                                  src={thumbUrl}
+                                  alt={video.title}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setFailedThumbs((prev) => ({ ...prev, [video.id]: true }))
+                                  }
+                                  className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
+                                />
+                              ) : !ytId ? (
+                                <video
+                                  src={`${video.videoUrl}#t=0.5`}
+                                  preload="metadata"
+                                  muted
+                                  playsInline
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <div className="w-full h-full bg-gradient-to-br from-[#2e3890] to-slate-900 flex items-center justify-center">
+                                  <Play className="w-10 h-10 text-white/70" />
+                                </div>
+                              )}
+
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
+
+                              {/* Center Play Button */}
+                              <span className="absolute inset-0 flex items-center justify-center">
+                                <span className="w-12 h-12 rounded-full bg-white/95 text-[#2e3890] flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+                                  <Play className="w-5 h-5 fill-current ml-0.5" />
                                 </span>
-                                {linkedQuiz && (
-                                  <span className="text-slate-700 font-medium">
-                                    Quiz: {linkedQuiz.questions.length} Qs
-                                    {attempt ? ` · Scored ${attempt.score}/${attempt.maxScore}` : ''}
+                              </span>
+
+                              {/* Top-left lesson number + status */}
+                              <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 text-xs font-semibold text-white">
+                                <span className="px-2 py-0.5 rounded bg-black/65 backdrop-blur-xs tabular-nums">
+                                  Lesson {idx + 1}
+                                  {video.durationLabel ? ` · ${video.durationLabel}` : ''}
+                                </span>
+                                {isPlayingNow ? (
+                                  <span className="px-2 py-0.5 rounded bg-[#2e3890] text-white">
+                                    Playing
+                                  </span>
+                                ) : watched ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 text-white">
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    Watched
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded bg-[#e71d2e] text-white">
+                                    Pending
                                   </span>
                                 )}
                               </div>
-                            </div>
-                          </div>
 
-                          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                            <Link
-                              to={`/courses/${course.id}/lessons/${video.id}`}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-semibold border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 transition-colors"
-                            >
-                              <PlayCircle className="w-4 h-4 text-[#2e3890]" />
-                              {watched ? 'Rewatch Video' : 'Watch Lesson'}
-                            </Link>
+                              {/* Bottom progress bar */}
+                              <div className="absolute bottom-0 inset-x-0 h-1 bg-white/25">
+                                <div
+                                  className={`h-full ${watched ? 'bg-emerald-500' : 'bg-[#e71d2e]'}`}
+                                  style={{ width: `${watched ? 100 : pct}%` }}
+                                />
+                              </div>
+                            </button>
 
-                            {linkedQuiz && (
-                              attempt ? (
-                                <Link
-                                  to={`/quiz/take/${linkedQuiz.id}`}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors"
+                            {/* Heading & Description cleanly below video thumbnail */}
+                            <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                              <div className="space-y-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => selectLessonForHero(video.id)}
+                                  className="font-display font-bold text-base text-slate-900 hover:text-[#2e3890] text-left cursor-pointer line-clamp-2"
                                 >
-                                  <CheckCircle2 className="w-4 h-4" />
-                                  View Score
-                                </Link>
-                              ) : watched ? (
-                                <Link
-                                  to={`/quiz/take/${linkedQuiz.id}`}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-semibold bg-[#e71d2e] text-white hover:bg-[#c81625] transition-colors"
-                                >
-                                  <ClipboardCheck className="w-4 h-4" />
-                                  Take Quiz
-                                </Link>
-                              ) : (
-                                <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium bg-slate-100 text-slate-500 border border-slate-200">
-                                  <Lock className="w-4 h-4" />
-                                  Watch to Unlock Quiz
+                                  {video.title}
+                                </button>
+                                <p className="text-xs sm:text-sm text-slate-600 line-clamp-2">
+                                  {video.description || 'Watch lesson video and complete the attached quiz.'}
+                                </p>
+                              </div>
+
+                              <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                                <span className="text-slate-500 tabular-nums">
+                                  {watched ? '100% watched' : `${pct}% watched`}
+                                  {linkedQuiz ? ` · ${linkedQuiz.questions.length} Qs quiz` : ''}
                                 </span>
-                              )
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-        </div>
+
+                                {linkedQuiz ? (
+                                  attempt ? (
+                                    <Link
+                                      to={`/quiz/take/${linkedQuiz.id}`}
+                                      className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline whitespace-nowrap shrink-0"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      {attempt.score}/{attempt.maxScore} pts
+                                    </Link>
+                                  ) : watched ? (
+                                    <Link
+                                      to={`/quiz/take/${linkedQuiz.id}`}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#e71d2e] text-white font-semibold hover:bg-[#c81625] whitespace-nowrap shrink-0"
+                                    >
+                                      Take Quiz
+                                    </Link>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-slate-500 whitespace-nowrap shrink-0">
+                                      <Lock className="w-3.5 h-3.5" />
+                                      Locked
+                                    </span>
+                                  )
+                                ) : (
+                                  <Link
+                                    to={`/courses/${course.id}/lessons/${video.id}`}
+                                    className="font-semibold text-[#2e3890] hover:underline whitespace-nowrap shrink-0"
+                                  >
+                                    Open Lesson
+                                  </Link>
+                                )}
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        </>
       )}
     </div>
   );

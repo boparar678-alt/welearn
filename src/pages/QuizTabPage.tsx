@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, ClipboardCheck, Lock, PlayCircle, Radio } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -19,9 +19,18 @@ import type {
   VideoQuiz,
 } from '../lib/types';
 
+type QuizPrimaryTab = 'live' | 'assessments';
+type AssessmentFilter = 'pending' | 'completed';
+
 export const QuizTabPage: React.FC = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const initialTab: QuizPrimaryTab =
+    searchParams.get('tab') === 'assessments' ? 'assessments' : 'live';
+  const [activeTab, setActiveTab] = useState<QuizPrimaryTab>(initialTab);
+  const [assessmentFilter, setAssessmentFilter] = useState<AssessmentFilter>('pending');
 
   const [courses, setCourses] = useState<Course[]>([]);
   const [videos, setVideos] = useState<CourseVideo[]>([]);
@@ -33,7 +42,18 @@ export const QuizTabPage: React.FC = () => {
   const [joinCode, setJoinCode] = useState('');
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
-  const [filter, setFilter] = useState<'todo' | 'locked' | 'completed'>('todo');
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab === 'assessments' || paramTab === 'live') {
+      setActiveTab(paramTab);
+    }
+  }, [searchParams]);
+
+  function selectTab(next: QuizPrimaryTab) {
+    setActiveTab(next);
+    setSearchParams({ tab: next });
+  }
 
   useEffect(() => {
     if (!user) return;
@@ -60,22 +80,28 @@ export const QuizTabPage: React.FC = () => {
     return m;
   }, [videos]);
 
-  const categorized = useMemo(() => {
-    const todo: VideoQuiz[] = [];
+  const { pendingAssessments, completedAssessments } = useMemo(() => {
+    const unlocked: VideoQuiz[] = [];
     const locked: VideoQuiz[] = [];
     const completed: VideoQuiz[] = [];
 
     for (const q of quizzes) {
+      const vid = videoMap[q.videoId];
+      const cid = vid?.courseId || q.courseId;
+      if (!vid || !courseMap[cid]) continue;
       if (attemptMap[q.id]) {
         completed.push(q);
       } else if (progressMap[q.videoId]?.completed) {
-        todo.push(q);
+        unlocked.push(q);
       } else {
         locked.push(q);
       }
     }
-    return { todo, locked, completed };
-  }, [quizzes, attemptMap, progressMap]);
+    return {
+      pendingAssessments: [...unlocked, ...locked],
+      completedAssessments: completed,
+    };
+  }, [quizzes, courseMap, videoMap, attemptMap, progressMap]);
 
   const openLive = useMemo(
     () =>
@@ -112,210 +138,325 @@ export const QuizTabPage: React.FC = () => {
     }
   }
 
-  const visibleList = categorized[filter];
-
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
       <div className="space-y-1">
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-          Quizzes &amp; Live Sessions
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
+          Quizzes
         </h1>
         <p className="text-slate-600 text-sm sm:text-base">
-          Complete pending post-video assessments or join an active live team quiz with a 6-character code.
+          Choose a tab below to join a Live Quiz or complete your Post-Video Assessments.
         </p>
       </div>
 
-      {/* Live Quiz Entry Panel */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#e71d2e]">
-              <Radio className="w-3.5 h-3.5" />
-              Live Quiz Session
-            </div>
-            <h2 className="font-display text-xl font-bold text-slate-900">
-              Join a Live Quiz
-            </h2>
-            <p className="text-sm text-slate-600">
-              Enter the 6-character session code shared by your host or select an open session below.
-            </p>
-          </div>
-
-          <form onSubmit={handleJoinCode} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-            <input
-              type="text"
-              value={joinCode}
-              onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))}
-              placeholder="CODE (e.g. K7M9P2)"
-              aria-label="Live quiz code"
-              className="px-4 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-bold tracking-widest uppercase w-full sm:w-48 focus:outline-none focus:ring-2 focus:ring-[#2e3890]"
-            />
-            <button
-              type="submit"
-              disabled={joining}
-              className="px-5 py-2.5 rounded-xl bg-[#2e3890] hover:bg-[#232b73] text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50"
+      {/* Two Clear Primary Tabs: Live Quiz | Post-Video Assessment */}
+      <div
+        role="tablist"
+        aria-label="Quiz type"
+        className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-1.5 bg-slate-100 rounded-2xl border border-slate-200"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'live'}
+          onClick={() => selectTab('live')}
+          className={`flex items-center justify-center gap-2.5 px-4 py-3.5 rounded-xl text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'live'
+              ? 'bg-[#2e3890] text-white shadow-xs'
+              : 'text-slate-700 hover:bg-white/80'
+          }`}
+        >
+          <Radio className="w-4 h-4 shrink-0" />
+          <span>Live Quiz</span>
+          {openLive.length > 0 && (
+            <span
+              aria-label={`${openLive.length} live sessions`}
+              className={`inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#e71d2e] text-white text-xs font-bold leading-none tabular-nums ${
+                activeTab === 'live' ? 'ring-2 ring-white/90' : ''
+              }`}
             >
-              {joining ? 'Checking...' : 'Join Live Quiz'}
-            </button>
-          </form>
-        </div>
+              {openLive.length}
+            </span>
+          )}
+        </button>
 
-        {joinError && (
-          <div className="px-4 py-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium">
-            {joinError}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'assessments'}
+          onClick={() => selectTab('assessments')}
+          className={`flex items-center justify-center gap-2.5 px-4 py-3.5 rounded-xl text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'assessments'
+              ? 'bg-[#2e3890] text-white shadow-xs'
+              : 'text-slate-700 hover:bg-white/80'
+          }`}
+        >
+          <ClipboardCheck className="w-4 h-4 shrink-0" />
+          <span>Post-Video Assessment</span>
+          {pendingAssessments.length > 0 && (
+            <span
+              aria-label={`${pendingAssessments.length} pending assessments`}
+              className={`inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#e71d2e] text-white text-xs font-bold leading-none tabular-nums ${
+                activeTab === 'assessments' ? 'ring-2 ring-white/90' : ''
+              }`}
+            >
+              {pendingAssessments.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* TAB 1: LIVE QUIZ */}
+      {activeTab === 'live' && (
+        <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="font-display text-xl font-bold text-slate-900">
+                Join a Live Quiz
+              </h2>
+              <p className="text-sm text-slate-600">
+                Enter the 6-character code shared by your host or join an open session below.
+              </p>
+            </div>
+
+            <form
+              onSubmit={handleJoinCode}
+              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0"
+            >
+              <input
+                type="text"
+                value={joinCode}
+                onChange={(e) =>
+                  setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))
+                }
+                placeholder="CODE (e.g. K7M9P2)"
+                aria-label="Live quiz code"
+                className="px-4 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-bold tracking-widest uppercase w-full sm:w-48 focus:outline-none focus:ring-2 focus:ring-[#2e3890]"
+              />
+              <button
+                type="submit"
+                disabled={joining}
+                className="px-5 py-2.5 rounded-xl bg-[#2e3890] hover:bg-[#232b73] text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {joining ? 'Checking...' : 'Join Live Quiz'}
+              </button>
+            </form>
           </div>
-        )}
 
-        {openLive.length > 0 && (
-          <div className="border-t border-slate-100 pt-4 space-y-3">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+          {joinError && (
+            <div className="px-4 py-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium">
+              {joinError}
+            </div>
+          )}
+
+          <div className="border-t border-slate-100 pt-5 space-y-3">
+            <div className="text-xs font-semibold text-slate-500">
               Open Live Sessions
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {openLive.map((lq) => (
-                <div
-                  key={lq.id}
-                  className="border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3 bg-slate-50/70"
-                >
-                  <div className="min-w-0">
-                    <div className="font-display font-bold text-slate-900 truncate">{lq.title}</div>
-                    <div className="text-xs text-slate-600 mt-0.5">
-                      Code: <span className="font-mono font-bold text-[#2e3890]">{lq.activeCode}</span> ·{' '}
-                      {lq.questions.length} Qs
-                    </div>
-                  </div>
-                  <Link
-                    to={`/join/${lq.activeCode}`}
-                    className="px-3.5 py-2 rounded-lg bg-[#e71d2e] hover:bg-[#c81625] text-white text-xs font-semibold shrink-0 transition-colors"
+            {openLive.length === 0 ? (
+              <p className="text-sm text-slate-500 py-4">
+                No live sessions are open right now. Enter a session code above when your host shares one.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {openLive.map((lq) => (
+                  <div
+                    key={lq.id}
+                    className="border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3 bg-slate-50/70"
                   >
-                    Join Now
-                  </Link>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* Video Quizzes Segmented Tabs */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-          <button
-            type="button"
-            onClick={() => setFilter('todo')}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
-              filter === 'todo'
-                ? 'bg-[#2e3890] text-white'
-                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            To Do ({categorized.todo.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilter('locked')}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
-              filter === 'locked'
-                ? 'bg-[#2e3890] text-white'
-                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            Locked — Watch Video First ({categorized.locked.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilter('completed')}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
-              filter === 'completed'
-                ? 'bg-[#2e3890] text-white'
-                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            Completed ({categorized.completed.length})
-          </button>
-        </div>
-
-        {visibleList.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-slate-500 text-sm">
-            {filter === 'todo' && 'No unlocked pending video quizzes right now. Watch a lesson video to unlock its quiz.'}
-            {filter === 'locked' && 'All published post-video quizzes are either unlocked or completed.'}
-            {filter === 'completed' && 'You have not completed any post-video quizzes yet.'}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {visibleList.map((q) => {
-              const course = courseMap[q.courseId];
-              const video = videoMap[q.videoId];
-              const attempt = attemptMap[q.id];
-
-              return (
-                <div
-                  key={q.id}
-                  className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4"
-                >
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-semibold text-[#2e3890]">
-                      {course?.title || 'Training Course'}
+                    <div className="min-w-0">
+                      <div className="font-display font-bold text-slate-900 truncate">{lq.title}</div>
+                      <div className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                        Code: <span className="font-mono font-bold text-[#2e3890]">{lq.activeCode}</span>
+                        <span aria-hidden="true"> · </span>
+                        {lq.questions.length} Qs
+                      </div>
                     </div>
-                    <h3 className="font-display text-lg font-bold text-slate-900">
-                      {q.title}
-                    </h3>
-                    {video && (
-                      <p className="text-xs text-slate-500">Lesson: {video.title}</p>
-                    )}
-                    <p className="text-xs text-slate-600 pt-1">
-                      {q.questions.length} questions · {q.pointsPerQuestion} pts/question · Pass {q.passPercent}%
-                    </p>
+                    <Link
+                      to={`/join/${lq.activeCode}`}
+                      className="px-4 py-2 rounded-lg bg-[#e71d2e] hover:bg-[#c81625] text-white text-xs font-semibold shrink-0 transition-colors whitespace-nowrap"
+                    >
+                      Join Now
+                    </Link>
                   </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
-                  <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100">
-                    {filter === 'todo' && (
-                      <Link
-                        to={`/quiz/take/${q.id}`}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#e71d2e] hover:bg-[#c81625] text-white text-sm font-semibold transition-colors"
-                      >
-                        <ClipboardCheck className="w-4 h-4" />
-                        Take Quiz
-                      </Link>
-                    )}
+      {/* TAB 2: POST-VIDEO ASSESSMENT */}
+      {activeTab === 'assessments' && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAssessmentFilter('pending')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                assessmentFilter === 'pending'
+                  ? 'bg-[#2e3890] text-white'
+                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <span>Pending</span>
+              {pendingAssessments.length > 0 ? (
+                <span
+                  className={`inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#e71d2e] text-white text-xs font-bold leading-none tabular-nums ${
+                    assessmentFilter === 'pending' ? 'ring-2 ring-white/90' : ''
+                  }`}
+                >
+                  {pendingAssessments.length}
+                </span>
+              ) : (
+                <span className="tabular-nums opacity-75">(0)</span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAssessmentFilter('completed')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                assessmentFilter === 'completed'
+                  ? 'bg-[#2e3890] text-white'
+                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <span>Completed</span>
+              <span className="tabular-nums">({completedAssessments.length})</span>
+            </button>
+          </div>
 
-                    {filter === 'locked' && (
-                      <Link
-                        to={`/courses/${q.courseId}/lessons/${q.videoId}`}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-semibold transition-colors"
-                      >
-                        <PlayCircle className="w-4 h-4 text-[#2e3890]" />
-                        Watch Video to Unlock
-                      </Link>
-                    )}
+          {assessmentFilter === 'pending' ? (
+            pendingAssessments.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-slate-500 text-sm">
+                You have completed all published post-video assessments.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {pendingAssessments.map((q) => {
+                  const course = courseMap[q.courseId];
+                  const video = videoMap[q.videoId];
+                  const videoDone = Boolean(progressMap[q.videoId]?.completed);
+                  const watchedPct = progressMap[q.videoId]?.percentWatched ?? 0;
 
-                    {filter === 'completed' && attempt && (
-                      <>
+                  return (
+                    <div
+                      key={q.id}
+                      className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-medium text-slate-500">
+                          <span className="font-semibold text-[#2e3890]">
+                            {course?.title || 'Training Course'}
+                          </span>
+                          {video && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span>{video.title}</span>
+                            </>
+                          )}
+                        </div>
+                        <h3 className="font-display text-lg font-bold text-slate-900">
+                          {q.title}
+                        </h3>
+                        <p className="text-xs text-slate-600 tabular-nums">
+                          {q.questions.length} questions · {q.pointsPerQuestion} pts/question · Pass {q.passPercent}%
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                        {videoDone ? (
+                          <>
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                              <CheckCircle2 className="w-4 h-4" />
+                              Video Watched · Ready
+                            </span>
+                            <Link
+                              to={`/quiz/take/${q.id}`}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#e71d2e] hover:bg-[#c81625] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <ClipboardCheck className="w-4 h-4" />
+                              Take Quiz
+                            </Link>
+                          </>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 tabular-nums">
+                              <Lock className="w-3.5 h-3.5" />
+                              {watchedPct}% watched · Watch 90% to unlock
+                            </span>
+                            <Link
+                              to={`/courses/${q.courseId}/lessons/${q.videoId}`}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2e3890] hover:bg-[#232b73] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <PlayCircle className="w-4 h-4" />
+                              Watch Video
+                            </Link>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : completedAssessments.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-slate-500 text-sm">
+              You have not completed any post-video assessments yet.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {completedAssessments.map((q) => {
+                const course = courseMap[q.courseId];
+                const video = videoMap[q.videoId];
+                const attempt = attemptMap[q.id];
+
+                return (
+                  <div
+                    key={q.id}
+                    className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-medium text-slate-500">
+                        <span className="font-semibold text-[#2e3890]">
+                          {course?.title || 'Training Course'}
+                        </span>
+                        {video && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>{video.title}</span>
+                          </>
+                        )}
+                      </div>
+                      <h3 className="font-display text-lg font-bold text-slate-900">
+                        {q.title}
+                      </h3>
+                      <p className="text-xs text-slate-600 tabular-nums">
+                        {q.questions.length} questions · Pass {q.passPercent}%
+                      </p>
+                    </div>
+
+                    {attempt && (
+                      <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100">
                         <div className="text-sm font-bold text-emerald-700 tabular-nums">
                           Score: {attempt.score} / {attempt.maxScore} pts
                         </div>
                         <Link
                           to={`/quiz/take/${q.id}`}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-sm font-semibold transition-colors"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
                         >
                           <CheckCircle2 className="w-4 h-4" />
                           Review
                         </Link>
-                      </>
-                    )}
-
-                    {filter === 'locked' && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
-                        <Lock className="w-3.5 h-3.5" /> Locked
-                      </span>
+                      </div>
                     )}
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 };

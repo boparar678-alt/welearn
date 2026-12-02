@@ -168,6 +168,14 @@ export interface ScoreEntry {
   awardedAt?: unknown;
 }
 
+export interface LeaderboardHiddenEntry {
+  key: string;
+  displayName: string;
+  userId?: string;
+  hiddenAt: number;
+  hiddenBy: string;
+}
+
 export const AVATAR_OPTIONS = [
   '🦊', '🐼', '🦁', '🐯', '🐸', '🦉', '🦄', '🐙',
   '🐝', '🦋', '🚀', '⚡', '🎯', '🌟', '🔥', '🧠',

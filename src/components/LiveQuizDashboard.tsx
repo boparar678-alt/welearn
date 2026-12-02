@@ -457,9 +457,13 @@ export const LiveQuizDashboard: React.FC<{
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      {storedKey && lq.activeServerId && (
+                      {(isAdmin || lq.createdBy === user?.uid || storedKey) && lq.activeServerId && (
                         <Link
-                          to={`/host/${lq.activeServerId}#key=${encodeURIComponent(storedKey)}`}
+                          to={
+                            storedKey
+                              ? `/host/${lq.activeServerId}#key=${encodeURIComponent(storedKey)}`
+                              : `/host/${lq.activeServerId}`
+                          }
                           className="px-3 py-2 rounded-lg border border-[#2e3890]/30 bg-white hover:bg-slate-100 text-[#2e3890] text-xs font-semibold transition-colors"
                         >
                           Host Console

@@ -296,6 +296,7 @@ function emptyAppDb() {
     liveQuizzes: {},
     liveQuizRuns: {},
     scoreEntries: {},
+    leaderboardHidden: {},
   };
 }
 
@@ -1661,13 +1662,35 @@ app.post('/api/data/quiz-attempts', requireAuth, async (req, res) => {
   }
 });
 
+function isHiddenOnLeaderboard(displayName, userId) {
+  const hiddenMap = appDb.leaderboardHidden || {};
+  const canonical = canonicalPlayerKey(displayName);
+  const uid = String(userId || '').trim();
+  const userRecord = uid ? appDb.users[uid] : null;
+  const userCanonical = userRecord ? canonicalPlayerKey(userRecord.displayName) : '';
+  for (const rec of Object.values(hiddenMap)) {
+    if (!rec) continue;
+    if (uid && rec.userId && rec.userId === uid) return true;
+    const recCanonical = rec.key || canonicalPlayerKey(rec.displayName);
+    if (canonical && recCanonical === canonical) return true;
+    if (userCanonical && recCanonical === userCanonical) return true;
+  }
+  return false;
+}
+
 app.get('/api/data/scores', requireAuth, (req, res) => {
   const mineOnly = req.query.mine === '1';
+  const includeHidden = req.query.includeHidden === '1' && req.user.role === 'admin';
   const myCanonical = canonicalPlayerKey(req.user.displayName);
   const items = Object.values(appDb.scoreEntries).filter((s) => {
-    if (!mineOnly) return true;
-    if (s.userId === req.user.uid) return true;
-    return !appDb.users[s.userId] && myCanonical && canonicalPlayerKey(s.displayName) === myCanonical;
+    if (mineOnly) {
+      if (s.userId === req.user.uid) return true;
+      return !appDb.users[s.userId] && myCanonical && canonicalPlayerKey(s.displayName) === myCanonical;
+    }
+    if (!includeHidden && isHiddenOnLeaderboard(s.displayName, s.userId)) {
+      return false;
+    }
+    return true;
   });
   res.json({ items });
 });
@@ -1836,7 +1859,19 @@ app.delete('/api/data/live-quizzes/:id', requireHost, async (req, res) => {
 });
 
 app.get('/api/data/live-runs', requireAuth, (req, res) => {
-  const items = Object.values(appDb.liveQuizRuns).sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0));
+  const includeHidden = req.query.includeHidden === '1' && req.user.role === 'admin';
+  const items = Object.values(appDb.liveQuizRuns)
+    .sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0))
+    .map((run) => {
+      if (includeHidden || !Array.isArray(run.standings)) return run;
+      const filtered = run.standings
+        .filter((s) => !isHiddenOnLeaderboard(s.name, s.uid))
+        .map((s, idx) => ({ ...s, rank: idx + 1 }));
+      return {
+        ...run,
+        standings: filtered,
+      };
+    });
   res.json({ items });
 });
 
@@ -2008,6 +2043,62 @@ app.get('/api/data/profiles', requireAuth, (req, res) => {
   res.json({ items });
 });
 
+app.get('/api/data/leaderboard-hidden', requireAuth, (req, res) => {
+  const items = Object.values(appDb.leaderboardHidden || {});
+  res.json({ items });
+});
+
+app.post('/api/admin/leaderboard-hidden', requireAdmin, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const hidden = Boolean(b.hidden);
+    const displayName = String(b.displayName || '').trim().slice(0, 100);
+    const rawKey = String(b.key || '').trim().slice(0, 128);
+    const userId = String(b.userId || '').trim().slice(0, 128);
+    const canonical = canonicalPlayerKey(displayName || rawKey);
+    const safeKey = canonical || rawKey.toLowerCase() || userId;
+    if (!safeKey) {
+      return res.status(400).json({ error: 'Participant key or display name is required.' });
+    }
+
+    if (hidden) {
+      const record = {
+        key: safeKey,
+        displayName: displayName || safeKey,
+        userId: userId || '',
+        hiddenAt: Date.now(),
+        hiddenBy: req.user.uid,
+      };
+      await persistRecord('leaderboardHidden', safeKey, record);
+      saveAppDbFileNow();
+      emitDbChanged(['leaderboardHidden']);
+      return res.json({ ok: true, item: record });
+    } else {
+      const toRemove = new Set([safeKey]);
+      if (rawKey) toRemove.add(rawKey);
+      if (userId) toRemove.add(userId);
+      for (const [docId, rec] of Object.entries(appDb.leaderboardHidden || {})) {
+        if (!rec) continue;
+        if (
+          rec.key === safeKey ||
+          (userId && rec.userId === userId) ||
+          (canonical && canonicalPlayerKey(rec.displayName) === canonical)
+        ) {
+          toRemove.add(docId);
+        }
+      }
+      await Promise.all(
+        Array.from(toRemove).map((docId) => removeRecord('leaderboardHidden', docId))
+      );
+      saveAppDbFileNow();
+      emitDbChanged(['leaderboardHidden']);
+      return res.json({ ok: true });
+    }
+  } catch (e) {
+    return res.status(500).json({ error: e.message || 'Failed to update leaderboard visibility.' });
+  }
+});
+
 /* ------------------------------------------------------------------ */
 /* Admin Users, Retakes & JSON Backup REST API                        */
 /* ------------------------------------------------------------------ */
@@ -2089,6 +2180,7 @@ app.get('/api/admin/backup', requireAdmin, (req, res) => {
     liveQuizzes: appDb.liveQuizzes,
     liveQuizRuns: appDb.liveQuizRuns,
     scoreEntries: appDb.scoreEntries,
+    leaderboardHidden: appDb.leaderboardHidden,
   };
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="welearn_backup.json"');
@@ -2107,6 +2199,7 @@ app.post('/api/admin/backup', requireAdmin, async (req, res) => {
       'liveQuizzes',
       'liveQuizRuns',
       'scoreEntries',
+      'leaderboardHidden',
     ];
     const writes = [];
     for (const k of keys) {
@@ -2182,6 +2275,15 @@ app.post('/api/quizzes', requireHost, (req, res) => {
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
+});
+
+app.get('/api/quizzes/:id/host-access', requireHost, (req, res) => {
+  const quiz = quizzes[req.params.id];
+  if (!quiz) return res.status(404).json({ error: 'Live session not found.' });
+  if (req.user.role !== 'admin' && quiz.hostUid !== req.user.uid) {
+    return res.status(403).json({ error: 'Only an admin or the session host can access this console.' });
+  }
+  res.json({ id: quiz.id, code: quiz.code, hostKey: quiz.hostKey });
 });
 
 app.put('/api/quizzes/:id', (req, res) => {
@@ -2310,12 +2412,21 @@ io.on('connection', (socket) => {
     return quiz;
   };
 
-  socket.on('host:join', ({ id, key } = {}, ack) => {
+  socket.on('host:join', ({ id, key, idToken } = {}, ack) => {
     const quiz = quizzes[id];
-    if (!quiz || key !== quiz.hostKey) return ackFn(ack)({ error: 'Quiz not found or wrong host key.' });
+    if (!quiz) return ackFn(ack)({ error: 'Quiz not found or already closed.' });
+    let authorized = Boolean(key && key === quiz.hostKey);
+    if (!authorized && idToken) {
+      const decoded = verifySessionToken(idToken);
+      const u = decoded && appDb.users[decoded.uid];
+      if (u && !u.disabled && (u.role === 'admin' || (u.role === 'host' && quiz.hostUid === u.uid))) {
+        authorized = true;
+      }
+    }
+    if (!authorized) return ackFn(ack)({ error: 'Quiz not found or wrong host key.' });
     socket.data = { quizId: id, role: 'host' };
     socket.join('host:' + id);
-    ackFn(ack)({ ok: true, state: hostState(quiz) });
+    ackFn(ack)({ ok: true, hostKey: quiz.hostKey, state: hostState(quiz) });
   });
 
   socket.on('host:start', (_, ack) => {
@@ -2448,7 +2559,7 @@ io.on('connection', (socket) => {
     if (ok) p.correct++;
     invalidateRank(quiz);
     done({ ok: true });
-    hostDirty(quiz); tickDirty(quiz); save();
+    hostDirty(quiz, 60); tickDirty(quiz); save();
     maybeEarlyReveal(quiz);
   });
 
