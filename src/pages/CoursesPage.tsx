@@ -8,10 +8,12 @@ import {
   Lock,
   Play,
   Settings,
+  Trash2,
 } from 'lucide-react';
 import { VideoPlayer, extractYouTubeId } from '../components/VideoPlayer';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  deleteCourse,
   saveVideoProgress,
   subscribeCourses,
   subscribeUserQuizAttempts,
@@ -32,6 +34,9 @@ export const CoursesPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedVideoId, setSelectedVideoId] = useState<string>('');
   const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
+  const [confirmRemoveCourseId, setConfirmRemoveCourseId] = useState<string | null>(null);
+  const [removingCourseId, setRemovingCourseId] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const heroRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -153,8 +158,26 @@ export const CoursesPage: React.FC = () => {
     heroRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  async function handleAdminRemoveCourse(courseId: string) {
+    setRemovingCourseId(courseId);
+    setRemoveError(null);
+    try {
+      await deleteCourse(courseId);
+      setConfirmRemoveCourseId(null);
+    } catch (err) {
+      setRemoveError(err instanceof Error ? err.message : 'Failed to remove course.');
+    } finally {
+      setRemovingCourseId(null);
+    }
+  }
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+      {removeError && (
+        <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-sm font-medium">
+          {removeError}
+        </div>
+      )}
       {/* Page Title & Simple Progress Summary */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
@@ -358,8 +381,39 @@ export const CoursesPage: React.FC = () => {
                         <p className="text-sm text-slate-600 max-w-3xl">{course.description}</p>
                       )}
                     </div>
-                    <div className="text-xs font-semibold text-slate-600 tabular-nums shrink-0">
-                      {doneCount} / {list.length} lessons watched
+                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                      <div className="text-xs font-semibold text-slate-600 tabular-nums">
+                        {doneCount} / {list.length} lessons watched
+                      </div>
+                      {isAdmin &&
+                        (confirmRemoveCourseId === course.id ? (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={removingCourseId === course.id}
+                              onClick={() => void handleAdminRemoveCourse(course.id)}
+                              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {removingCourseId === course.id ? 'Removing...' : 'Confirm Remove'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveCourseId(null)}
+                              className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveCourseId(course.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Remove Course
+                          </button>
+                        ))}
                     </div>
                   </div>
 

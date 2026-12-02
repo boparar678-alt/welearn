@@ -11,6 +11,7 @@ import {
   Radio,
   RotateCcw,
   Sparkles,
+  Trash2,
   Upload,
   Users,
   Video,
@@ -43,6 +44,8 @@ import {
 import { parseFile } from '../lib/parseQuestions';
 import { canonicalPlayerKey, preferredDisplayName } from '../lib/playerIdentity';
 import {
+  isSoleAdminEmail,
+  SOLE_ADMIN_EMAIL,
   type Course,
   type CourseVideo,
   type LeaderboardHiddenEntry,
@@ -56,7 +59,7 @@ import {
 type AdminTab = 'live' | 'courses' | 'results' | 'users';
 
 export const AdminPage: React.FC = () => {
-  const { user, isAdmin, isHost } = useAuth();
+  const { user, isAdmin } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialTab = (searchParams.get('tab') as AdminTab) || 'live';
@@ -84,7 +87,7 @@ export const AdminPage: React.FC = () => {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isHost) return;
+    if (!isAdmin) return;
     const unsubs = [
       subscribeCourses(setCourses, false),
       subscribeVideos(setVideos, false),
@@ -93,19 +96,17 @@ export const AdminPage: React.FC = () => {
       subscribePublicProfiles(setPublicProfiles),
       subscribeLeaderboardHidden(setHiddenEntries),
     ];
-    if (isAdmin) {
-      fetchUsersForAdmin()
-        .then((list) => {
-          const map: Record<string, string> = {};
-          for (const u of list) map[u.uid] = u.email;
-          setEmailMap(map);
-        })
-        .catch(() => {
-          // Fallback to publicProfiles without email
-        });
-    }
+    fetchUsersForAdmin()
+      .then((list) => {
+        const map: Record<string, string> = {};
+        for (const u of list) map[u.uid] = u.email;
+        setEmailMap(map);
+      })
+      .catch(() => {
+        // Fallback to publicProfiles without email
+      });
     return () => unsubs.forEach((u) => u());
-  }, [isHost, isAdmin]);
+  }, [isAdmin]);
 
   /* ---------------- Course / Video / VideoQuiz State ---------------- */
   const [editingCourseId, setEditingCourseId] = useState<string | undefined>(undefined);
@@ -447,13 +448,13 @@ export const AdminPage: React.FC = () => {
     return Array.from(map.values()).sort((a, b) => b.points - a.points);
   }, [publicProfiles, scoreEntries]);
 
-  if (!isHost) {
+  if (!isAdmin) {
     return (
       <div className="max-w-3xl mx-auto px-4 py-12">
         <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-2">
           <h1 className="font-display text-xl font-bold text-slate-900">Access Restricted</h1>
           <p className="text-sm text-slate-600">
-            Host or Admin permissions are required to view this console.
+            Only the designated administrator ({SOLE_ADMIN_EMAIL}) can access this console.
           </p>
         </div>
       </div>
@@ -465,7 +466,7 @@ export const AdminPage: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            Admin &amp; Host Console
+            Admin Console
           </h1>
           <p className="text-sm text-slate-600">
             Manage live quiz sessions, training courses, video quizzes, retakes, and team roles.
@@ -760,7 +761,7 @@ export const AdminPage: React.FC = () => {
                               setCoursePublished(c.published);
                               setCourseOrder(c.orderIndex);
                             }}
-                            className="text-xs font-semibold text-[#2e3890] hover:underline cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#2e3890] cursor-pointer"
                           >
                             Edit
                           </button>
@@ -769,18 +770,27 @@ export const AdminPage: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  void deleteCourse(c.id);
-                                  setConfirmDeleteCourseId(null);
-                                  notify('Course deleted.');
+                                  void deleteCourse(c.id)
+                                    .then(() => {
+                                      setConfirmDeleteCourseId(null);
+                                      if (editingCourseId === c.id) {
+                                        setEditingCourseId(undefined);
+                                        setCourseTitle('');
+                                        setCourseDesc('');
+                                      }
+                                      if (videoCourseId === c.id) setVideoCourseId('');
+                                      notify(`Course "${c.title}" and its videos removed.`);
+                                    })
+                                    .catch(fail);
                                 }}
-                                className="text-xs font-semibold text-rose-600 cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
                               >
-                                Confirm
+                                Confirm Remove
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteCourseId(null)}
-                                className="text-xs text-slate-500 cursor-pointer"
+                                className="px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
                               >
                                 Cancel
                               </button>
@@ -789,9 +799,10 @@ export const AdminPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteCourseId(c.id)}
-                              className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
                             >
-                              Delete
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Remove Course
                             </button>
                           )}
                         </div>
@@ -810,6 +821,22 @@ export const AdminPage: React.FC = () => {
                                   </span>
                                 </span>
                                 <div className="flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingVideoId(v.id);
+                                      setVideoCourseId(v.courseId);
+                                      setVideoTitle(v.title);
+                                      setVideoDesc(v.description);
+                                      setVideoUrl(v.videoUrl);
+                                      setVideoDuration(v.durationLabel);
+                                      setVideoOrder(v.orderIndex);
+                                      setVideoPublished(v.published);
+                                    }}
+                                    className="text-slate-700 font-semibold hover:underline cursor-pointer"
+                                  >
+                                    Edit Video
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -832,8 +859,9 @@ export const AdminPage: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      void deleteVideo(v.id);
-                                      notify('Video deleted.');
+                                      void deleteVideo(v.id)
+                                        .then(() => notify('Video removed.'))
+                                        .catch(fail);
                                     }}
                                     className="text-rose-600 hover:underline cursor-pointer"
                                   >
@@ -1082,22 +1110,26 @@ export const AdminPage: React.FC = () => {
                         </td>
                         <td className="py-3 px-4 text-slate-600">{u.department || '—'}</td>
                         <td className="py-3 px-4">
-                          <select
-                            value={u.role}
-                            disabled={u.uid === user?.uid}
-                            onChange={(e) => {
-                              if (!user) return;
-                              const nextRole = e.target.value as UserRole;
-                              void updateUserRoleAndStatus(user.uid, u.uid, nextRole, u.disabled)
-                                .then(() => notify(`Updated ${u.displayName} role to ${nextRole}.`))
-                                .catch(fail);
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
-                          >
-                            <option value="employee">Employee</option>
-                            <option value="host">Host</option>
-                            <option value="admin">Admin</option>
-                          </select>
+                          {u.uid === user?.uid || isSoleAdminEmail(emailMap[u.uid]) ? (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#2e3890]/10 text-[#2e3890] text-xs font-bold">
+                              Sole Admin
+                            </span>
+                          ) : (
+                            <select
+                              value={u.role === 'host' ? 'host' : 'employee'}
+                              onChange={(e) => {
+                                if (!user) return;
+                                const nextRole = e.target.value as UserRole;
+                                void updateUserRoleAndStatus(user.uid, u.uid, nextRole, u.disabled)
+                                  .then(() => notify(`Updated ${u.displayName} role to ${nextRole}.`))
+                                  .catch(fail);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                            >
+                              <option value="employee">Employee</option>
+                              <option value="host">Host</option>
+                            </select>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <button

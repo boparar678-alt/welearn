@@ -28,10 +28,18 @@ const SESSION_COOKIE_NAME = 'welearn_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 let SESSION_SECRET = (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) || '';
 
-const BOOTSTRAPPED_ADMIN_EMAILS = [
-  'ajay.kumar@aspiradiagnostics.com',
-  'hitesh.bhanushali@aspiradiagnostics.com',
-];
+const SOLE_ADMIN_EMAIL = 'ajay.kumar@aspiradiagnostics.com';
+const BOOTSTRAPPED_ADMIN_EMAILS = [SOLE_ADMIN_EMAIL];
+
+function isSoleAdminEmail(email) {
+  return typeof email === 'string' && email.trim().toLowerCase() === SOLE_ADMIN_EMAIL;
+}
+
+function effectiveRoleForUser(u) {
+  if (!u) return 'employee';
+  if (isSoleAdminEmail(u.email)) return 'admin';
+  return u.role === 'host' ? 'host' : 'employee';
+}
 
 const DOMAIN_ERROR_MSG =
   'Sign-in blocked: Please use the official email provided by Aspira Diagnostics (@aspiradiagnostics.com) only.';
@@ -637,6 +645,20 @@ async function initStorage() {
     console.log('Using local JSON file storage in', DATA_DIR);
   }
   await ensureSessionSecret();
+  const roleFixWrites = [];
+  for (const u of Object.values(appDb.users || {})) {
+    if (!u || !u.uid) continue;
+    const expectedRole = effectiveRoleForUser(u);
+    if (u.role !== expectedRole) {
+      u.role = expectedRole;
+      u.updatedAt = Date.now();
+      roleFixWrites.push(persistRecord('users', u.uid, u));
+    }
+  }
+  if (roleFixWrites.length > 0) {
+    await Promise.all(roleFixWrites);
+    saveAppDbFileNow();
+  }
   await seedHistoricalScores();
 }
 
@@ -676,7 +698,7 @@ function sanitizeUser(u) {
     displayName: u.displayName,
     avatar: u.avatar,
     department: u.department || '',
-    role: u.role,
+    role: effectiveRoleForUser(u),
     disabled: Boolean(u.disabled),
     createdAt: u.createdAt,
     updatedAt: u.updatedAt,
@@ -689,7 +711,7 @@ function toPublicProfile(u) {
     displayName: u.displayName,
     avatar: u.avatar,
     department: u.department || '',
-    role: u.role,
+    role: effectiveRoleForUser(u),
     disabled: Boolean(u.disabled),
     updatedAt: u.updatedAt,
   };
@@ -734,6 +756,7 @@ function resolveAuthFromRequest(req) {
     if (payload) {
       const user = appDb.users[payload.uid];
       if (user && isAllowedAspiraEmail(user.email)) {
+        user.role = effectiveRoleForUser(user);
         return { user, token, viaCookieOnly: false };
       }
     }
@@ -745,6 +768,7 @@ function resolveAuthFromRequest(req) {
     if (payload) {
       const user = appDb.users[payload.uid];
       if (user && isAllowedAspiraEmail(user.email)) {
+        user.role = effectiveRoleForUser(user);
         return { user, token, viaCookieOnly: true };
       }
     }
@@ -795,8 +819,8 @@ function requireHost(req, res, next) {
 
 function requireAdmin(req, res, next) {
   requireAuth(req, res, () => {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ error: 'Administrator permissions are required.' });
+    if (req.user.role !== 'admin' || !isSoleAdminEmail(req.user.email)) {
+      return res.status(403).json({ error: `Administrator permissions (${SOLE_ADMIN_EMAIL} only) are required.` });
     }
     next();
   });
@@ -1195,7 +1219,7 @@ app.post('/api/auth/register', async (req, res) => {
     const avatar = b.avatar
       ? cleanAvatar(b.avatar)
       : AVATARS[uid.charCodeAt(uid.length - 1) % AVATARS.length];
-    const role = BOOTSTRAPPED_ADMIN_EMAILS.includes(email) ? 'admin' : 'employee';
+    const role = isSoleAdminEmail(email) ? 'admin' : 'employee';
     const { salt, hash } = hashPassword(password);
     const now = Date.now();
 
@@ -1240,10 +1264,12 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(403).json({ error: 'Your account has been disabled by an administrator.' });
     }
 
-    if (BOOTSTRAPPED_ADMIN_EMAILS.includes(email) && user.role !== 'admin') {
-      user.role = 'admin';
+    const expectedRole = effectiveRoleForUser(user);
+    if (user.role !== expectedRole) {
+      user.role = expectedRole;
       user.updatedAt = Date.now();
       await persistRecord('users', user.uid, user);
+      saveAppDbFileNow();
     }
 
     const token = signSessionToken(user);
@@ -1360,9 +1386,31 @@ app.put('/api/data/courses/:id', requireAdmin, async (req, res) => {
 
 app.delete('/api/data/courses/:id', requireAdmin, async (req, res) => {
   try {
-    if (!appDb.courses[req.params.id]) return res.status(404).json({ error: 'Course not found.' });
-    await removeRecord('courses', req.params.id);
-    emitDbChanged(['courses']);
+    const courseId = req.params.id;
+    if (!appDb.courses[courseId]) return res.status(404).json({ error: 'Course not found.' });
+
+    const childVideoIds = new Set(
+      Object.values(appDb.videos)
+        .filter((v) => v.courseId === courseId)
+        .map((v) => v.id)
+    );
+    const childQuizIds = new Set(
+      Object.values(appDb.videoQuizzes)
+        .filter((q) => q.courseId === courseId || childVideoIds.has(q.videoId))
+        .map((q) => q.id)
+    );
+    const childProgressIds = Object.values(appDb.videoProgress)
+      .filter((p) => p.courseId === courseId || childVideoIds.has(p.videoId))
+      .map((p) => p.id);
+
+    await Promise.all([
+      removeRecord('courses', courseId),
+      ...Array.from(childVideoIds).map((vid) => removeRecord('videos', vid)),
+      ...Array.from(childQuizIds).map((qid) => removeRecord('videoQuizzes', qid)),
+      ...childProgressIds.map((pid) => removeRecord('videoProgress', pid)),
+    ]);
+    saveAppDbFileNow();
+    emitDbChanged(['courses', 'videos', 'videoQuizzes', 'videoProgress']);
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: e.message || 'Failed to delete course.' });
@@ -1446,9 +1494,24 @@ app.put('/api/data/videos/:id', requireAdmin, async (req, res) => {
 
 app.delete('/api/data/videos/:id', requireAdmin, async (req, res) => {
   try {
-    if (!appDb.videos[req.params.id]) return res.status(404).json({ error: 'Video not found.' });
-    await removeRecord('videos', req.params.id);
-    emitDbChanged(['videos']);
+    const videoId = req.params.id;
+    const video = appDb.videos[videoId];
+    if (!video) return res.status(404).json({ error: 'Video not found.' });
+
+    const childQuizIds = Object.values(appDb.videoQuizzes)
+      .filter((q) => q.videoId === videoId || (video.quizId && q.id === video.quizId))
+      .map((q) => q.id);
+    const childProgressIds = Object.values(appDb.videoProgress)
+      .filter((p) => p.videoId === videoId)
+      .map((p) => p.id);
+
+    await Promise.all([
+      removeRecord('videos', videoId),
+      ...childQuizIds.map((qid) => removeRecord('videoQuizzes', qid)),
+      ...childProgressIds.map((pid) => removeRecord('videoProgress', pid)),
+    ]);
+    saveAppDbFileNow();
+    emitDbChanged(['videos', 'videoQuizzes', 'videoProgress']);
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: e.message || 'Failed to delete video.' });
@@ -2111,13 +2174,13 @@ app.patch('/api/admin/users/:uid', requireAdmin, async (req, res) => {
   try {
     const target = appDb.users[req.params.uid];
     if (!target) return res.status(404).json({ error: 'User not found.' });
-    if (target.uid === req.user.uid) {
-      return res.status(400).json({ error: 'You cannot change your own role or disable your own account.' });
+    if (target.uid === req.user.uid || isSoleAdminEmail(target.email)) {
+      return res.status(400).json({ error: 'The sole administrator account role and status cannot be modified.' });
     }
     const b = req.body || {};
     if (b.role !== undefined) {
-      if (!['employee', 'host', 'admin'].includes(b.role)) {
-        return res.status(400).json({ error: 'Invalid role.' });
+      if (!['employee', 'host'].includes(b.role)) {
+        return res.status(400).json({ error: `Only ${SOLE_ADMIN_EMAIL} can hold the admin role.` });
       }
       target.role = b.role;
     }
@@ -2126,6 +2189,7 @@ app.patch('/api/admin/users/:uid', requireAdmin, async (req, res) => {
     }
     target.updatedAt = Date.now();
     await persistRecord('users', target.uid, target);
+    saveAppDbFileNow();
     emitDbChanged(['publicProfiles', 'users']);
     res.json({ item: sanitizeUser(target) });
   } catch (e) {
@@ -2419,7 +2483,12 @@ io.on('connection', (socket) => {
     if (!authorized && idToken) {
       const decoded = verifySessionToken(idToken);
       const u = decoded && appDb.users[decoded.uid];
-      if (u && !u.disabled && (u.role === 'admin' || (u.role === 'host' && quiz.hostUid === u.uid))) {
+      if (
+        u &&
+        !u.disabled &&
+        ((isSoleAdminEmail(u.email) && effectiveRoleForUser(u) === 'admin') ||
+          (effectiveRoleForUser(u) === 'host' && quiz.hostUid === u.uid))
+      ) {
         authorized = true;
       }
     }

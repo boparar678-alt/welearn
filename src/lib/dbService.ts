@@ -413,7 +413,7 @@ export async function deleteCourse(courseId: string) {
   await apiFetch(`/api/data/courses/${encodeURIComponent(courseId)}`, {
     method: 'DELETE',
   });
-  notifyLocalCollections(['courses']);
+  notifyLocalCollections(['courses', 'videos', 'videoQuizzes', 'videoProgress']);
 }
 
 export async function createVideo(
@@ -460,7 +460,7 @@ export async function deleteVideo(videoId: string) {
   await apiFetch(`/api/data/videos/${encodeURIComponent(videoId)}`, {
     method: 'DELETE',
   });
-  notifyLocalCollections(['videos']);
+  notifyLocalCollections(['videos', 'videoQuizzes', 'videoProgress']);
 }
 
 export async function saveVideoQuiz(

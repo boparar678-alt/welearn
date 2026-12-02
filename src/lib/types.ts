@@ -189,7 +189,11 @@ export function isAllowedAspiraEmail(email?: string | null): boolean {
   return /^[^@]+@aspiradiagnostics\.com$/.test(clean);
 }
 
-export const BOOTSTRAPPED_ADMIN_EMAILS = [
-  'ajay.kumar@aspiradiagnostics.com',
-  'hitesh.bhanushali@aspiradiagnostics.com',
-];
+export const SOLE_ADMIN_EMAIL = 'ajay.kumar@aspiradiagnostics.com';
+
+export function isSoleAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return email.trim().toLowerCase() === SOLE_ADMIN_EMAIL;
+}
+
+export const BOOTSTRAPPED_ADMIN_EMAILS = [SOLE_ADMIN_EMAIL];

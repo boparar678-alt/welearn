@@ -3,6 +3,7 @@ import { apiFetch, getSessionToken, setSessionToken } from '../lib/apiClient';
 import {
   AVATAR_OPTIONS,
   isAllowedAspiraEmail,
+  isSoleAdminEmail,
   type UserPrivate,
 } from '../lib/types';
 
@@ -185,8 +186,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return getSessionToken();
   }
 
-  const isAdmin = Boolean(user && user.role === 'admin' && !user.disabled);
-  const isHost = Boolean(user && (user.role === 'host' || user.role === 'admin') && !user.disabled);
+  const isAdmin = Boolean(
+    user && user.role === 'admin' && !user.disabled && isSoleAdminEmail(user.email)
+  );
+  const isHost = Boolean(
+    user &&
+      (isAdmin || user.role === 'host') &&
+      !user.disabled
+  );
 
   return (
     <AuthContext.Provider

@@ -19,7 +19,7 @@ import type {
 } from '../lib/types';
 
 export const Navbar: React.FC = () => {
-  const { user, profile, isHost } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
 
   const [courses, setCourses] = useState<Course[]>([]);
   const [videos, setVideos] = useState<CourseVideo[]>([]);
@@ -128,7 +128,7 @@ export const Navbar: React.FC = () => {
             <NavLink to="/leaderboard" className={linkClass}>
               Leaderboard
             </NavLink>
-            {isHost && (
+            {isAdmin && (
               <NavLink to="/admin" className={linkClass}>
                 Admin
               </NavLink>
@@ -176,7 +176,7 @@ export const Navbar: React.FC = () => {
           <NavLink to="/leaderboard" className={linkClass}>
             Leaderboard
           </NavLink>
-          {isHost && (
+          {isAdmin && (
             <NavLink to="/admin" className={linkClass}>
               Admin
             </NavLink>
