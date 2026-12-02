@@ -3,10 +3,14 @@ import { Crown, Trophy } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { subscribePublicProfiles, subscribeScoreEntries } from '../lib/dbService';
 import { formatFyLabel, formatQuarterLabel, getCurrentPeriod } from '../lib/periods';
+import { canonicalPlayerKey, preferredDisplayName } from '../lib/playerIdentity';
 import type { PublicProfile, ScoreEntry } from '../lib/types';
 
 interface AggRow {
+  key: string;
   userId: string;
+  userIds: string[];
+  hasRegisteredProfile: boolean;
   displayName: string;
   avatar: string;
   department: string;
@@ -15,7 +19,7 @@ interface AggRow {
 }
 
 export const LeaderboardPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const currentPeriod = useMemo(() => getCurrentPeriod(), []);
 
   const [subTab, setSubTab] = useState<'quarter' | 'fy'>('quarter');
@@ -65,18 +69,35 @@ export const LeaderboardPage: React.FC = () => {
       if (!match) continue;
 
       const p = profileMap[e.userId];
-      if (!map[e.userId]) {
-        map[e.userId] = {
+      const rawName = p?.displayName || e.displayName;
+      const groupKey = canonicalPlayerKey(rawName) || e.userId;
+
+      if (!map[groupKey]) {
+        map[groupKey] = {
+          key: groupKey,
           userId: e.userId,
-          displayName: p?.displayName || e.displayName,
+          userIds: [e.userId],
+          hasRegisteredProfile: Boolean(p),
+          displayName: p?.displayName || preferredDisplayName(rawName),
           avatar: p?.avatar || e.avatar || '🦊',
           department: p?.department || '',
           totalPts: 0,
           quizzesCount: 0,
         };
+      } else {
+        if (!map[groupKey].userIds.includes(e.userId)) {
+          map[groupKey].userIds.push(e.userId);
+        }
+        if (p && !map[groupKey].hasRegisteredProfile) {
+          map[groupKey].hasRegisteredProfile = true;
+          map[groupKey].userId = e.userId;
+          map[groupKey].displayName = p.displayName;
+          map[groupKey].avatar = p.avatar || map[groupKey].avatar;
+          map[groupKey].department = p.department || '';
+        }
       }
-      map[e.userId].totalPts += e.points;
-      map[e.userId].quizzesCount += 1;
+      map[groupKey].totalPts += e.points;
+      map[groupKey].quizzesCount += 1;
     }
 
     return Object.values(map).sort(
@@ -219,10 +240,14 @@ export const LeaderboardPage: React.FC = () => {
               <tbody className="divide-y divide-slate-100 text-sm">
                 {rows.map((r, idx) => {
                   const rank = idx + 1;
-                  const isMe = user?.uid === r.userId;
+                  const isMe = Boolean(
+                    user?.uid &&
+                      (r.userIds.includes(user.uid) ||
+                        (profile && canonicalPlayerKey(profile.displayName) === r.key))
+                  );
                   return (
                     <tr
-                      key={r.userId}
+                      key={r.key}
                       className={isMe ? 'bg-[#2e3890]/5 font-medium' : 'hover:bg-slate-50/70'}
                     >
                       <td className="py-3.5 px-4 font-display font-bold tabular-nums text-slate-700">

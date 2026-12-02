@@ -41,6 +41,57 @@ const DOMAIN_ERROR_MSG =
 const AVATARS = ['🦊', '🐼', '🦁', '🐯', '🐸', '🦉', '🦄', '🐙', '🐝', '🦋', '🚀', '⚡', '🎯', '🌟', '🔥', '🧠'];
 const cleanAvatar = (a) => (typeof a === 'string' && AVATARS.includes(a.trim()) ? a.trim() : AVATARS[0]);
 
+const PLAYER_ALIASES = {
+  nilesh: 'nilesh bholanath yadav',
+  'nilesh yadav': 'nilesh bholanath yadav',
+  'nilesh bholanath yadav': 'nilesh bholanath yadav',
+  nitesh: 'nitesh karkhur',
+  'nitesh karkhur': 'nitesh karkhur',
+};
+
+const CANONICAL_DISPLAY_NAMES = {
+  'nilesh bholanath yadav': 'Nilesh Bholanath Yadav',
+  'nitesh karkhur': 'Nitesh Karkhur',
+  'shilpa yadav': 'Shilpa Yadav',
+  'ansari sarwar': 'Ansari Sarwar',
+  'mahender bhika shelar': 'Mahender Bhika Shelar',
+};
+
+function cleanPlayerName(rawName) {
+  return String(rawName || '')
+    .replace(/\s*\(\d+\)\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function canonicalPlayerKey(rawName) {
+  const cleaned = cleanPlayerName(rawName).toLowerCase();
+  if (!cleaned) return '';
+  return PLAYER_ALIASES[cleaned] || cleaned;
+}
+
+function preferredDisplayName(rawName) {
+  const cleaned = cleanPlayerName(rawName);
+  const key = canonicalPlayerKey(cleaned);
+  return CANONICAL_DISPLAY_NAMES[key] || cleaned || 'Learner';
+}
+
+function slugifyPlayerKey(key) {
+  return String(key || 'player')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'player';
+}
+
+function findUidByDisplayName(rawName) {
+  const targetKey = canonicalPlayerKey(rawName);
+  if (!targetKey) return '';
+  const matched = Object.values(appDb.users).find(
+    (u) => !u.disabled && canonicalPlayerKey(u.displayName) === targetKey
+  );
+  return matched ? matched.uid : '';
+}
+
 function isAllowedAspiraEmail(email) {
   if (typeof email !== 'string') return false;
   return /^[^@\s]+@aspiradiagnostics\.com$/i.test(email.trim());
@@ -388,6 +439,138 @@ function saveNow() {
   }
 }
 
+const HISTORICAL_QUIZ_RUNS = [
+  {
+    runId: 'hist_run_biofire_allergey',
+    code: 'HIST01',
+    title: 'biofire and allergey test',
+    playerCount: 14,
+    totalQuestions: 38,
+    endedAt: Date.UTC(2026, 10, 10, 11, 30, 0),
+    rows: [
+      { rank: 1, name: 'Abhishek Yadav', avatar: '🔥', score: 36000, correct: 36, answered: 38 },
+      { rank: 2, name: 'Rajesh More', avatar: '🦁', score: 32000, correct: 32, answered: 38 },
+      { rank: 3, name: 'Twinkle', avatar: '🦁', score: 30000, correct: 30, answered: 33 },
+      { rank: 4, name: 'Ranjeet', avatar: '🦉', score: 29000, correct: 29, answered: 38 },
+      { rank: 5, name: 'Nilesh', avatar: '🦁', score: 28000, correct: 28, answered: 38 },
+      { rank: 6, name: 'Shubham Gurav', avatar: '🦁', score: 27000, correct: 27, answered: 38 },
+      { rank: 7, name: 'Amit', avatar: '🐯', score: 24000, correct: 24, answered: 35 },
+      { rank: 8, name: 'Rohit', avatar: '🦋', score: 23000, correct: 23, answered: 38 },
+      { rank: 9, name: 'Awadhesh', avatar: '🦄', score: 20000, correct: 20, answered: 37 },
+      { rank: 10, name: 'Krunal', avatar: '🦊', score: 11000, correct: 11, answered: 28 },
+    ],
+  },
+  {
+    runId: 'hist_run_untitled_16',
+    code: 'HIST02',
+    title: 'Untitled Quiz',
+    playerCount: 16,
+    totalQuestions: 40,
+    endedAt: Date.UTC(2026, 10, 13, 11, 30, 0),
+    rows: [
+      { rank: 1, name: 'Abhishek Yadav', avatar: '🐸', score: 31488, correct: 36, answered: 40 },
+      { rank: 2, name: 'Shilpa yadav (2)', avatar: '🐝', score: 30032, correct: 34, answered: 39 },
+      { rank: 3, name: 'Rajesh More', avatar: '🎯', score: 28012, correct: 37, answered: 40 },
+      { rank: 4, name: 'Nilesh Yadav', avatar: '🦁', score: 27264, correct: 32, answered: 40 },
+      { rank: 5, name: 'Nitesh', avatar: '🦁', score: 23743, correct: 30, answered: 39 },
+      { rank: 6, name: 'Ansari sarwar', avatar: '🌟', score: 23610, correct: 33, answered: 37 },
+      { rank: 7, name: 'Shubham Gurav', avatar: '🐯', score: 21466, correct: 31, answered: 38 },
+      { rank: 8, name: 'Awadhesh', avatar: '🦁', score: 20355, correct: 30, answered: 39 },
+      { rank: 9, name: 'Mahender Bhika shelar', avatar: '🌟', score: 18550, correct: 24, answered: 38 },
+      { rank: 10, name: 'Amit', avatar: '🚀', score: 18279, correct: 25, answered: 39 },
+      { rank: 11, name: 'Ranjeet', avatar: '🦋', score: 17948, correct: 25, answered: 28 },
+      { rank: 12, name: 'Raj Sonawane', avatar: '🦁', score: 11272, correct: 17, answered: 36 },
+      { rank: 13, name: 'Twinkle', avatar: '🦁', score: 8961, correct: 13, answered: 31 },
+    ],
+  },
+  {
+    runId: 'hist_run_gynecology_k6scvw',
+    code: 'K6SCVW',
+    title: 'Gynecology quiz contest',
+    playerCount: 10,
+    totalQuestions: 4,
+    endedAt: Date.UTC(2026, 10, 16, 11, 43, 9),
+    rows: [
+      { rank: 1, name: 'Abhishek Yadav', avatar: '🔥', score: 3401, correct: 0, answered: 4 },
+      { rank: 2, name: 'Rajesh More', avatar: '🦁', score: 3220, correct: 0, answered: 4 },
+      { rank: 3, name: 'Shilpa yadav', avatar: '🐝', score: 3194, correct: 0, answered: 4 },
+      { rank: 4, name: 'Nilesh Bholanath Yadav', avatar: '🦁', score: 3134, correct: 0, answered: 4 },
+      { rank: 5, name: 'Nitesh karkhur', avatar: '🦁', score: 3043, correct: 0, answered: 4 },
+      { rank: 6, name: 'Dhruv Limbachiya', avatar: '⚡', score: 2862, correct: 0, answered: 4 },
+      { rank: 7, name: 'Amit', avatar: '🚀', score: 2419, correct: 0, answered: 4 },
+    ],
+  },
+];
+
+async function seedHistoricalScores() {
+  const writes = [];
+  let changed = false;
+
+  for (const quizRun of HISTORICAL_QUIZ_RUNS) {
+    const period = getCurrentPeriodIST(new Date(quizRun.endedAt));
+    const standings = quizRun.rows.map((r) => {
+      const slug = slugifyPlayerKey(canonicalPlayerKey(r.name));
+      return {
+        rank: r.rank,
+        uid: `hist_${slug}`,
+        name: preferredDisplayName(r.name),
+        avatar: cleanAvatar(r.avatar),
+        score: r.score,
+        correct: r.correct,
+        answered: r.answered,
+      };
+    });
+
+    if (!appDb.liveQuizRuns[quizRun.runId]) {
+      const runRecord = {
+        id: quizRun.runId,
+        liveQuizId: '',
+        code: quizRun.code,
+        title: quizRun.title,
+        countsTowardLeaderboard: true,
+        quarterKey: period.quarterKey,
+        fyKey: period.fyKey,
+        hostUid: 'system_seed',
+        playerCount: quizRun.playerCount,
+        standings,
+        endedAt: quizRun.endedAt,
+      };
+      changed = true;
+      writes.push(persistRecord('liveQuizRuns', quizRun.runId, runRecord));
+    }
+
+    for (const s of standings) {
+      const entryId = `lq_${quizRun.runId}_${s.uid}`;
+      if (!appDb.scoreEntries[entryId]) {
+        const entryRecord = {
+          id: entryId,
+          userId: s.uid,
+          displayName: s.name,
+          avatar: s.avatar,
+          sourceType: 'live_quiz',
+          sourceId: quizRun.runId,
+          sourceTitle: quizRun.title,
+          points: s.score,
+          correctCount: s.correct,
+          totalQuestions: quizRun.totalQuestions,
+          quarterKey: period.quarterKey,
+          fyKey: period.fyKey,
+          awardedAt: quizRun.endedAt,
+        };
+        changed = true;
+        writes.push(persistRecord('scoreEntries', entryId, entryRecord));
+      }
+    }
+  }
+
+  if (writes.length > 0) {
+    await Promise.all(writes);
+  }
+  if (changed && !pgPool) {
+    saveAppDbFileNow();
+  }
+}
+
 async function initStorage() {
   if (pgPool) {
     await pgPool.query(`
@@ -420,11 +603,21 @@ async function initStorage() {
     loadQuizzesFile();
     console.log('Using local JSON file storage in', DATA_DIR);
   }
+  await seedHistoricalScores();
 }
+
+let viteServer = null;
 
 async function gracefulShutdown() {
   saveNow();
   saveAppDbFileNow();
+  if (viteServer) {
+    try {
+      await viteServer.close();
+    } catch {
+      // ignore during shutdown
+    }
+  }
   if (pgPool) {
     try {
       await Promise.all(
@@ -487,7 +680,7 @@ const io = new Server(server, {
 
 app.use(compression());
 app.use(express.json({ limit: '20mb' }));
-if (fs.existsSync(DIST_DIR)) {
+if (process.env.NODE_ENV === 'production' && fs.existsSync(DIST_DIR)) {
   app.use(express.static(DIST_DIR, { maxAge: '1h', index: false }));
 }
 app.use(express.static(PUBLIC_DIR, { maxAge: '1h', index: false }));
@@ -897,6 +1090,9 @@ function endQuiz(quiz) {
   quiz.runId = quiz.runId || `${quiz.id}_${quiz.endedAt}`;
   broadcastState(quiz, true);
   saveNow();
+  void persistCompletedRuntimeQuiz(quiz).catch((err) => {
+    console.error('Failed to auto-persist ended live quiz:', err && err.message ? err.message : err);
+  });
 }
 
 function resetQuiz(quiz) {
@@ -1434,7 +1630,12 @@ app.post('/api/data/quiz-attempts', requireAuth, async (req, res) => {
 
 app.get('/api/data/scores', requireAuth, (req, res) => {
   const mineOnly = req.query.mine === '1';
-  const items = Object.values(appDb.scoreEntries).filter((s) => !mineOnly || s.userId === req.user.uid);
+  const myCanonical = canonicalPlayerKey(req.user.displayName);
+  const items = Object.values(appDb.scoreEntries).filter((s) => {
+    if (!mineOnly) return true;
+    if (s.userId === req.user.uid) return true;
+    return !appDb.users[s.userId] && myCanonical && canonicalPlayerKey(s.displayName) === myCanonical;
+  });
   res.json({ items });
 });
 
@@ -1446,6 +1647,15 @@ app.post('/api/data/live-scores', requireAuth, async (req, res) => {
     const entryId = `lq_${safeRun}_${req.user.uid}`.slice(0, 128);
     if (appDb.scoreEntries[entryId]) {
       return res.json({ item: appDb.scoreEntries[entryId] });
+    }
+    const myKey = canonicalPlayerKey(req.user.displayName);
+    const existingByCanonical = myKey
+      ? Object.values(appDb.scoreEntries).find(
+          (e) => e.sourceId === safeRun && canonicalPlayerKey(e.displayName) === myKey
+        )
+      : null;
+    if (existingByCanonical) {
+      return res.json({ item: existingByCanonical });
     }
     const runtimeQuiz = Object.values(quizzes).find((q) => q.runId === safeRun);
     const runtimePlayer = runtimeQuiz
@@ -1468,6 +1678,7 @@ app.post('/api/data/live-scores', requireAuth, async (req, res) => {
       awardedAt: Date.now(),
     };
     await persistRecord('scoreEntries', entryId, entry);
+    saveAppDbFileNow();
     emitDbChanged(['scoreEntries']);
     res.json({ item: entry });
   } catch (e) {
@@ -1596,6 +1807,112 @@ app.get('/api/data/live-runs', requireAuth, (req, res) => {
   res.json({ items });
 });
 
+async function recordCompletedLiveRun({
+  safeRunId,
+  liveQuizId,
+  code,
+  title,
+  countsTowardLeaderboard,
+  hostUid,
+  totalQuestions,
+  standings,
+}) {
+  const period = getCurrentPeriodIST();
+  const writes = [];
+  const now = Date.now();
+
+  if (!appDb.liveQuizRuns[safeRunId]) {
+    const runRecord = {
+      id: safeRunId,
+      liveQuizId: String(liveQuizId || '').slice(0, 128),
+      code: String(code || '').slice(0, 12),
+      title,
+      countsTowardLeaderboard,
+      quarterKey: period.quarterKey,
+      fyKey: period.fyKey,
+      hostUid,
+      playerCount: standings.length,
+      standings,
+      endedAt: now,
+    };
+    writes.push(persistRecord('liveQuizRuns', safeRunId, runRecord));
+  }
+
+  if (countsTowardLeaderboard) {
+    for (const s of standings) {
+      if (!s || Number(s.answered || 0) <= 0) continue;
+      const cleanName = preferredDisplayName(s.name);
+      const pKey = canonicalPlayerKey(cleanName);
+      const resolvedUid =
+        (s.uid && String(s.uid).trim()) ||
+        findUidByDisplayName(cleanName) ||
+        `guest_${slugifyPlayerKey(pKey || s.name)}`;
+      const entryId = `lq_${safeRunId}_${resolvedUid}`.slice(0, 128);
+      const alreadyExists =
+        Boolean(appDb.scoreEntries[entryId]) ||
+        (pKey &&
+          Object.values(appDb.scoreEntries).some(
+            (e) => e.sourceId === safeRunId && canonicalPlayerKey(e.displayName) === pKey
+          ));
+      if (!alreadyExists) {
+        const entryRecord = {
+          id: entryId,
+          userId: resolvedUid,
+          displayName: cleanName.slice(0, 80),
+          avatar: cleanAvatar(s.avatar),
+          sourceType: 'live_quiz',
+          sourceId: safeRunId,
+          sourceTitle: title.slice(0, 160),
+          points: clampInt(s.score, 0, 200000, 0),
+          correctCount: clampInt(s.correct, 0, 500, 0),
+          totalQuestions,
+          quarterKey: period.quarterKey,
+          fyKey: period.fyKey,
+          awardedAt: now,
+        };
+        writes.push(persistRecord('scoreEntries', entryId, entryRecord));
+      }
+    }
+  }
+
+  if (liveQuizId && appDb.liveQuizzes[liveQuizId]) {
+    appDb.liveQuizzes[liveQuizId].status = 'ended';
+    appDb.liveQuizzes[liveQuizId].updatedAt = now;
+    writes.push(persistRecord('liveQuizzes', liveQuizId, appDb.liveQuizzes[liveQuizId]));
+  }
+
+  if (writes.length > 0) {
+    await Promise.all(writes);
+    saveAppDbFileNow();
+    emitDbChanged(['liveQuizRuns', 'scoreEntries', 'liveQuizzes']);
+  }
+  return appDb.liveQuizRuns[safeRunId];
+}
+
+async function persistCompletedRuntimeQuiz(quiz) {
+  if (!quiz || !quiz.runId) return;
+  const safeRunId = String(quiz.runId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const standings = ranked(quiz).list.slice(0, 500).map((x, i) => ({
+    rank: i + 1,
+    uid: x.p.uid || '',
+    name: x.p.name,
+    avatar: x.p.avatar || AVATARS[0],
+    score: x.p.score,
+    correct: x.p.correct,
+    answered: Object.keys(x.p.answers || {}).length,
+  }));
+  await recordCompletedLiveRun({
+    safeRunId,
+    liveQuizId: quiz.liveQuizId || '',
+    code: quiz.code || '',
+    title: String(quiz.title || 'Live Quiz').trim().slice(0, 150),
+    countsTowardLeaderboard: quiz.settings.countsTowardLeaderboard !== false,
+    hostUid: quiz.hostUid || 'host',
+    totalQuestions: quiz.questions.length || 1,
+    standings,
+  });
+}
+
 app.post('/api/data/live-runs', requireHost, async (req, res) => {
   try {
     const b = req.body || {};
@@ -1618,7 +1935,6 @@ app.post('/api/data/live-runs', requireHost, async (req, res) => {
     ) {
       return res.status(403).json({ error: 'Only the quiz owner or an admin can record this run.' });
     }
-    const period = getCurrentPeriodIST();
     const standings = runtimeQuiz
       ? ranked(runtimeQuiz).list.slice(0, 500).map((x, i) => ({
           rank: i + 1,
@@ -1637,59 +1953,18 @@ app.post('/api/data/live-runs', requireHost, async (req, res) => {
     const countsTowardLeaderboard = runtimeQuiz
       ? runtimeQuiz.settings.countsTowardLeaderboard !== false
       : Boolean(b.countsTowardLeaderboard);
-    const writes = [];
 
-    if (!appDb.liveQuizRuns[safeRunId]) {
-      const runRecord = {
-        id: safeRunId,
-        liveQuizId: String((runtimeQuiz && runtimeQuiz.liveQuizId) || b.liveQuizId || '').slice(0, 128),
-        code: String((runtimeQuiz && runtimeQuiz.code) || b.code || '').slice(0, 12),
-        title,
-        countsTowardLeaderboard,
-        quarterKey: period.quarterKey,
-        fyKey: period.fyKey,
-        hostUid: (runtimeQuiz && runtimeQuiz.hostUid) || req.user.uid,
-        playerCount: standings.length,
-        standings,
-        endedAt: Date.now(),
-      };
-      writes.push(persistRecord('liveQuizRuns', safeRunId, runRecord));
-    }
-
-    if (countsTowardLeaderboard) {
-      for (const s of standings) {
-        if (!s || !s.uid || Number(s.answered || 0) <= 0) continue;
-        const entryId = `lq_${safeRunId}_${s.uid}`.slice(0, 128);
-        if (!appDb.scoreEntries[entryId]) {
-          const entryRecord = {
-            id: entryId,
-            userId: String(s.uid),
-            displayName: String(s.name || 'Player').slice(0, 80),
-            avatar: cleanAvatar(s.avatar),
-            sourceType: 'live_quiz',
-            sourceId: safeRunId,
-            sourceTitle: title.slice(0, 160),
-            points: clampInt(s.score, 0, 200000, 0),
-            correctCount: clampInt(s.correct, 0, 500, 0),
-            totalQuestions,
-            quarterKey: period.quarterKey,
-            fyKey: period.fyKey,
-            awardedAt: Date.now(),
-          };
-          writes.push(persistRecord('scoreEntries', entryId, entryRecord));
-        }
-      }
-    }
-
-    if (b.liveQuizId && appDb.liveQuizzes[b.liveQuizId]) {
-      appDb.liveQuizzes[b.liveQuizId].status = 'ended';
-      appDb.liveQuizzes[b.liveQuizId].updatedAt = Date.now();
-      writes.push(persistRecord('liveQuizzes', b.liveQuizId, appDb.liveQuizzes[b.liveQuizId]));
-    }
-
-    await Promise.all(writes);
-    emitDbChanged(['liveQuizRuns', 'scoreEntries', 'liveQuizzes']);
-    res.json({ item: appDb.liveQuizRuns[safeRunId] });
+    const item = await recordCompletedLiveRun({
+      safeRunId,
+      liveQuizId: String((runtimeQuiz && runtimeQuiz.liveQuizId) || b.liveQuizId || '').slice(0, 128),
+      code: String((runtimeQuiz && runtimeQuiz.code) || b.code || '').slice(0, 12),
+      title,
+      countsTowardLeaderboard,
+      hostUid: (runtimeQuiz && runtimeQuiz.hostUid) || req.user.uid,
+      totalQuestions,
+      standings,
+    });
+    res.json({ item });
   } catch (e) {
     res.status(500).json({ error: e.message || 'Failed to record live run.' });
   }
@@ -1961,17 +2236,34 @@ app.get(['/health', '/healthz'], (req, res) => {
   });
 });
 
-// SPA fallback for React Router
-app.use((req, res, next) => {
-  if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path.startsWith('/socket.io/')) {
-    return next();
+async function mountFrontend() {
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    viteServer = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use((req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io/')) {
+        return next();
+      }
+      return viteServer.middlewares(req, res, next);
+    });
+    return;
   }
-  const indexHtml = path.join(DIST_DIR, 'index.html');
-  if (fs.existsSync(indexHtml)) {
-    return res.sendFile(indexHtml);
-  }
-  return res.status(503).send('Frontend build not found. Run npm run build.');
-});
+
+  // SPA fallback for React Router in production
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path.startsWith('/socket.io/')) {
+      return next();
+    }
+    const indexHtml = path.join(DIST_DIR, 'index.html');
+    if (fs.existsSync(indexHtml)) {
+      return res.sendFile(indexHtml);
+    }
+    return res.status(503).send('Frontend build not found. Run npm run build.');
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /* Sockets                                                            */
@@ -2149,6 +2441,7 @@ io.on('connection', (socket) => {
 });
 
 initStorage()
+  .then(() => mountFrontend())
   .then(() => {
     resumeAll();
     server.listen(PORT, '0.0.0.0', () =>
@@ -2156,6 +2449,6 @@ initStorage()
     );
   })
   .catch((err) => {
-    console.error('Failed to initialize storage:', err);
+    console.error('Failed to start server:', err);
     process.exit(1);
   });

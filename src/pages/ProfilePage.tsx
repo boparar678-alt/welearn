@@ -38,7 +38,9 @@ export const ProfilePage: React.FC = () => {
 
   const stats = useMemo(() => {
     if (!profile) return { qPts: 0, fyPts: 0, myEntries: [] as ScoreEntry[] };
-    const myEntries = entries.filter((e) => e.userId === profile.uid);
+    const myEntries = [...entries].sort(
+      (a, b) => Number(b.awardedAt || 0) - Number(a.awardedAt || 0)
+    );
     const qPts = myEntries
       .filter((e) => e.quarterKey === period.quarterKey)
       .reduce((s, e) => s + e.points, 0);
