@@ -106,12 +106,12 @@ export const Navbar: React.FC = () => {
 
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
         <Link to="/courses" className="shrink-0 flex items-center">
           <img
             src="/assets/aistudio/welearn-logo-wide_2104f581.svg"
             alt="WeLearn by Aspira"
-            className="h-9 sm:h-10 w-auto block"
+            className="h-8 sm:h-10 w-auto block"
           />
         </Link>
 

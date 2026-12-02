@@ -231,27 +231,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
-        <div className="flex items-center gap-2.5 text-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
+        <div className="flex items-center gap-2 text-xs sm:text-sm">
           {completed ? (
             <>
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-600 shrink-0" />
               <span className="font-semibold text-emerald-800">
-                Video completed — Post-video quiz unlocked
+                Video completed — Quiz unlocked
               </span>
             </>
           ) : (
             <>
-              <Play className="w-4 h-4 text-[#2e3890] shrink-0" />
-              <span className="text-slate-700 font-medium">
-                Watch progress: <strong className="tabular-nums">{percent}%</strong> (90% required to unlock quiz)
+              <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2e3890] shrink-0" />
+              <span className="text-slate-700 font-medium tabular-nums">
+                <strong>{percent}%</strong> watched · 90% to unlock quiz
               </span>
             </>
           )}
         </div>
 
-        <div className="flex items-center gap-3 w-full sm:w-48">
-          <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+        <div className="flex items-center gap-2.5 w-full sm:w-44">
+          <div className="flex-1 h-1.5 sm:h-2 bg-slate-200 rounded-full overflow-hidden">
             <div
               className={`h-full transition-all duration-300 ${
                 completed ? 'bg-emerald-600' : 'bg-[#2e3890]'
@@ -259,7 +259,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               style={{ width: `${completed ? 100 : percent}%` }}
             />
           </div>
-          {!completed && <Lock className="w-4 h-4 text-slate-400 shrink-0" />}
+          {!completed && <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
         </div>
       </div>
     </div>

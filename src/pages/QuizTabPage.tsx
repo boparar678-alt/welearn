@@ -139,39 +139,39 @@ export const QuizTabPage: React.FC = () => {
   }
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      <div className="space-y-1">
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
+    <div className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="font-display text-xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
           Quizzes
         </h1>
-        <p className="text-slate-600 text-sm sm:text-base">
-          Choose a tab below to join a Live Quiz or complete your Post-Video Assessments.
+        <p className="hidden sm:block text-slate-600 text-sm">
+          Join a Live Quiz or complete your Post-Video Assessments.
         </p>
       </div>
 
-      {/* Two Clear Primary Tabs: Live Quiz | Post-Video Assessment */}
+      {/* Two Clear Primary Tabs side-by-side on mobile & desktop */}
       <div
         role="tablist"
         aria-label="Quiz type"
-        className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-1.5 bg-slate-100 rounded-2xl border border-slate-200"
+        className="grid grid-cols-[0.82fr_1.18fr] sm:grid-cols-2 gap-1.5 sm:gap-3 p-1 sm:p-1.5 bg-slate-100 rounded-xl sm:rounded-2xl border border-slate-200"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'live'}
           onClick={() => selectTab('live')}
-          className={`flex items-center justify-center gap-2.5 px-4 py-3.5 rounded-xl text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`flex items-center justify-center gap-1.5 sm:gap-2.5 px-2.5 sm:px-4 py-2.5 sm:py-3.5 rounded-lg sm:rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap min-h-[44px] ${
             activeTab === 'live'
               ? 'bg-[#2e3890] text-white shadow-xs'
               : 'text-slate-700 hover:bg-white/80'
           }`}
         >
-          <Radio className="w-4 h-4 shrink-0" />
+          <Radio className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span>Live Quiz</span>
           {openLive.length > 0 && (
             <span
               aria-label={`${openLive.length} live sessions`}
-              className={`inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#e71d2e] text-white text-xs font-bold leading-none tabular-nums ${
+              className={`inline-flex items-center justify-center min-w-[18px] sm:min-w-[20px] h-[18px] sm:h-[20px] px-1 sm:px-1.5 rounded-full bg-[#e71d2e] text-white text-[11px] sm:text-xs font-bold leading-none tabular-nums ${
                 activeTab === 'live' ? 'ring-2 ring-white/90' : ''
               }`}
             >
@@ -185,18 +185,18 @@ export const QuizTabPage: React.FC = () => {
           role="tab"
           aria-selected={activeTab === 'assessments'}
           onClick={() => selectTab('assessments')}
-          className={`flex items-center justify-center gap-2.5 px-4 py-3.5 rounded-xl text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`flex items-center justify-center gap-1.5 sm:gap-2.5 px-2.5 sm:px-4 py-2.5 sm:py-3.5 rounded-lg sm:rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap min-h-[44px] ${
             activeTab === 'assessments'
               ? 'bg-[#2e3890] text-white shadow-xs'
               : 'text-slate-700 hover:bg-white/80'
           }`}
         >
-          <ClipboardCheck className="w-4 h-4 shrink-0" />
+          <ClipboardCheck className="hidden sm:inline w-4 h-4 shrink-0" />
           <span>Post-Video Assessment</span>
           {pendingAssessments.length > 0 && (
             <span
               aria-label={`${pendingAssessments.length} pending assessments`}
-              className={`inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#e71d2e] text-white text-xs font-bold leading-none tabular-nums ${
+              className={`inline-flex items-center justify-center min-w-[18px] sm:min-w-[20px] h-[18px] sm:h-[20px] px-1 sm:px-1.5 rounded-full bg-[#e71d2e] text-white text-[11px] sm:text-xs font-bold leading-none tabular-nums ${
                 activeTab === 'assessments' ? 'ring-2 ring-white/90' : ''
               }`}
             >
@@ -208,20 +208,20 @@ export const QuizTabPage: React.FC = () => {
 
       {/* TAB 1: LIVE QUIZ */}
       {activeTab === 'live' && (
-        <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <h2 className="font-display text-xl font-bold text-slate-900">
+        <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-8 space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
+            <div className="space-y-0.5">
+              <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
                 Join a Live Quiz
               </h2>
-              <p className="text-sm text-slate-600">
-                Enter the 6-character code shared by your host or join an open session below.
+              <p className="text-xs sm:text-sm text-slate-600">
+                Enter the 6-character code shared by your host or join below.
               </p>
             </div>
 
             <form
               onSubmit={handleJoinCode}
-              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0"
+              className="flex items-center gap-2 shrink-0"
             >
               <input
                 type="text"
@@ -231,14 +231,14 @@ export const QuizTabPage: React.FC = () => {
                 }
                 placeholder="CODE (e.g. K7M9P2)"
                 aria-label="Live quiz code"
-                className="px-4 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-bold tracking-widest uppercase w-full sm:w-48 focus:outline-none focus:ring-2 focus:ring-[#2e3890]"
+                className="flex-1 min-w-0 px-3 sm:px-4 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-bold tracking-widest uppercase sm:w-48 focus:outline-none focus:ring-2 focus:ring-[#2e3890]"
               />
               <button
                 type="submit"
                 disabled={joining}
-                className="px-5 py-2.5 rounded-xl bg-[#2e3890] hover:bg-[#232b73] text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="px-4 sm:px-5 py-2.5 rounded-xl bg-[#2e3890] hover:bg-[#232b73] text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[44px]"
               >
-                {joining ? 'Checking...' : 'Join Live Quiz'}
+                {joining ? 'Checking...' : 'Join'}
               </button>
             </form>
           </div>
@@ -289,11 +289,11 @@ export const QuizTabPage: React.FC = () => {
       {/* TAB 2: POST-VIDEO ASSESSMENT */}
       {activeTab === 'assessments' && (
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:inline-flex items-center gap-2">
             <button
               type="button"
               onClick={() => setAssessmentFilter('pending')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center justify-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap min-h-[40px] ${
                 assessmentFilter === 'pending'
                   ? 'bg-[#2e3890] text-white'
                   : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
@@ -315,7 +315,7 @@ export const QuizTabPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setAssessmentFilter('completed')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center justify-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap min-h-[40px] ${
                 assessmentFilter === 'completed'
                   ? 'bg-[#2e3890] text-white'
                   : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'

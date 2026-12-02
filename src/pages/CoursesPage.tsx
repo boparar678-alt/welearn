@@ -172,35 +172,36 @@ export const CoursesPage: React.FC = () => {
   }
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+    <div className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-5 sm:space-y-8">
       {removeError && (
         <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-sm font-medium">
           {removeError}
         </div>
       )}
       {/* Page Title & Simple Progress Summary */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
+      <div className="flex items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <h1 className="font-display text-xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
             Video Courses
           </h1>
-          <p className="text-slate-600 text-sm sm:text-base">
+          <p className="hidden sm:block text-slate-600 text-sm sm:text-base">
             Watch the featured training video below, then complete its assessment to earn points.
           </p>
         </div>
 
         {totalVideos > 0 && (
-          <div className="flex items-center gap-3 text-xs sm:text-sm text-slate-600 shrink-0 tabular-nums">
+          <div className="flex items-center gap-2 sm:gap-3 text-xs sm:text-sm text-slate-600 shrink-0 tabular-nums">
             <span>
-              <strong className="text-slate-900">{watchedVideos}</strong> / {totalVideos} lessons watched
+              <strong className="text-slate-900">{watchedVideos}</strong>/{totalVideos} watched
             </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              <strong className={pendingCoursesCount > 0 ? 'text-[#e71d2e]' : 'text-emerald-700'}>
-                {pendingCoursesCount}
-              </strong>{' '}
-              courses pending
-            </span>
+            {pendingCoursesCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-semibold text-[#e71d2e]">
+                  {pendingCoursesCount} pending
+                </span>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -256,7 +257,7 @@ export const CoursesPage: React.FC = () => {
               ref={heroRef}
               className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
             >
-              <div className="p-4 sm:p-6 pb-0">
+              <div className="p-3 sm:p-6 pb-0">
                 <VideoPlayer
                   key={activeVideo.id}
                   videoUrl={activeVideo.videoUrl}
@@ -276,8 +277,8 @@ export const CoursesPage: React.FC = () => {
               </div>
 
               {/* Heading, Metadata & Description directly BELOW the Hero Video */}
-              <div className="p-5 sm:p-7 space-y-4">
-                <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
+              <div className="p-4 sm:p-7 space-y-3 sm:space-y-4">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-slate-500">
                   <span className="font-semibold text-[#2e3890]">
                     {activeCourse?.title || 'Training Course'}
                   </span>
@@ -299,9 +300,9 @@ export const CoursesPage: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
-                  <div className="space-y-2 max-w-3xl">
-                    <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight text-balance">
+                <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                  <div className="space-y-1.5 max-w-3xl">
+                    <h2 className="font-display text-lg sm:text-2xl font-extrabold text-slate-900 tracking-tight text-balance">
                       {activeVideo.title}
                     </h2>
                     <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
@@ -330,7 +331,7 @@ export const CoursesPage: React.FC = () => {
                           Take Post-Video Quiz
                         </Link>
                       ) : (
-                        <span className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap shrink-0">
+                        <span className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap shrink-0">
                           <Lock className="w-4 h-4" />
                           Watch 90% to Unlock Quiz
                         </span>
@@ -352,17 +353,24 @@ export const CoursesPage: React.FC = () => {
             </section>
           )}
 
-          {/* ALL COURSES & VIDEO LESSONS GRID */}
-          <div className="space-y-8">
+          {/* OTHER LESSONS / COURSES (excluding activeVideo so no video ever renders twice) */}
+          <div className="space-y-6 sm:space-y-8">
             {filteredCourses.map((course) => {
               const list = videosByCourse[course.id] || [];
+              const otherVideos = list.filter((v) => v.id !== activeVideo?.id);
               const doneCount = list.filter((v) => progressMap[v.id]?.completed).length;
               const coursePending = list.length > 0 && doneCount < list.length;
 
+              // If the only video in this course is already playing in the Hero above,
+              // don't render a duplicate video section for regular users.
+              if (otherVideos.length === 0 && !isAdmin && list.length > 0) {
+                return null;
+              }
+
               return (
-                <section key={course.id} className="space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-slate-200 pb-3">
-                    <div className="space-y-1">
+                <section key={course.id} className="space-y-3 sm:space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-slate-200 pb-2.5">
+                    <div className="space-y-0.5">
                       <div className="text-xs font-semibold text-[#2e3890]">
                         {course.category || 'Training'}
                         <span aria-hidden="true"> · </span>
@@ -373,20 +381,19 @@ export const CoursesPage: React.FC = () => {
                             ? `${list.length - doneCount} pending`
                             : 'Course completed'}
                         </span>
+                        <span aria-hidden="true"> · </span>
+                        <span className="text-slate-500 tabular-nums">
+                          {doneCount}/{list.length} watched
+                        </span>
                       </div>
-                      <h2 className="font-display text-xl font-bold text-slate-900">
+                      <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
                         {course.title}
                       </h2>
-                      {course.description && (
-                        <p className="text-sm text-slate-600 max-w-3xl">{course.description}</p>
-                      )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 shrink-0">
-                      <div className="text-xs font-semibold text-slate-600 tabular-nums">
-                        {doneCount} / {list.length} lessons watched
-                      </div>
-                      {isAdmin &&
-                        (confirmRemoveCourseId === course.id ? (
+
+                    {isAdmin && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        {confirmRemoveCourseId === course.id ? (
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
@@ -413,23 +420,24 @@ export const CoursesPage: React.FC = () => {
                             <Trash2 className="w-3.5 h-3.5" />
                             Remove Course
                           </button>
-                        ))}
-                    </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {list.length === 0 ? (
-                    <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
+                    <div className="bg-white border border-slate-200 rounded-xl p-5 text-sm text-slate-500">
                       No video lessons have been added to this course yet.
                     </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                      {list.map((video, idx) => {
+                  ) : otherVideos.length === 0 ? null : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-5">
+                      {otherVideos.map((video) => {
+                        const idx = list.findIndex((item) => item.id === video.id);
                         const prog = progressMap[video.id];
                         const watched = Boolean(prog?.completed);
                         const pct = prog?.percentWatched ?? 0;
                         const linkedQuiz = video.quizId ? quizById[video.quizId] : undefined;
                         const attempt = linkedQuiz ? attemptMap[linkedQuiz.id] : undefined;
-                        const isPlayingNow = activeVideo?.id === video.id;
                         const ytId = extractYouTubeId(video.videoUrl);
                         const thumbUrl = ytId
                           ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`
@@ -439,17 +447,13 @@ export const CoursesPage: React.FC = () => {
                         return (
                           <article
                             key={video.id}
-                            className={`bg-white border rounded-2xl overflow-hidden flex flex-col transition-all ${
-                              isPlayingNow
-                                ? 'border-[#2e3890] ring-2 ring-[#2e3890]/20'
-                                : 'border-slate-200 hover:border-slate-300'
-                            }`}
+                            className="bg-white border border-slate-200 hover:border-slate-300 rounded-2xl overflow-hidden flex flex-row md:flex-col transition-all"
                           >
-                            {/* Video Thumbnail / Preview Hero on top of card */}
+                            {/* Compact thumbnail on left on mobile; full top thumbnail on md+ */}
                             <button
                               type="button"
                               onClick={() => selectLessonForHero(video.id)}
-                              className="relative aspect-video w-full bg-slate-900 overflow-hidden group cursor-pointer text-left block"
+                              className="relative w-36 shrink-0 md:w-full aspect-video bg-slate-900 overflow-hidden group cursor-pointer text-left block"
                             >
                               {thumbUrl && !thumbBroken ? (
                                 <img
@@ -471,30 +475,24 @@ export const CoursesPage: React.FC = () => {
                                 />
                               ) : (
                                 <div className="w-full h-full bg-gradient-to-br from-[#2e3890] to-slate-900 flex items-center justify-center">
-                                  <Play className="w-10 h-10 text-white/70" />
+                                  <Play className="w-8 h-8 text-white/70" />
                                 </div>
                               )}
 
                               <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
 
-                              {/* Center Play Button */}
                               <span className="absolute inset-0 flex items-center justify-center">
-                                <span className="w-12 h-12 rounded-full bg-white/95 text-[#2e3890] flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-                                  <Play className="w-5 h-5 fill-current ml-0.5" />
+                                <span className="w-9 h-9 md:w-12 md:h-12 rounded-full bg-white/95 text-[#2e3890] flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+                                  <Play className="w-4 h-4 md:w-5 md:h-5 fill-current ml-0.5" />
                                 </span>
                               </span>
 
-                              {/* Top-left lesson number + status */}
-                              <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 text-xs font-semibold text-white">
+                              <div className="hidden md:flex absolute top-3 left-3 right-3 items-center justify-between gap-2 text-xs font-semibold text-white">
                                 <span className="px-2 py-0.5 rounded bg-black/65 backdrop-blur-xs tabular-nums">
                                   Lesson {idx + 1}
                                   {video.durationLabel ? ` · ${video.durationLabel}` : ''}
                                 </span>
-                                {isPlayingNow ? (
-                                  <span className="px-2 py-0.5 rounded bg-[#2e3890] text-white">
-                                    Playing
-                                  </span>
-                                ) : watched ? (
+                                {watched ? (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 text-white">
                                     <CheckCircle2 className="w-3 h-3" />
                                     Watched
@@ -506,7 +504,6 @@ export const CoursesPage: React.FC = () => {
                                 )}
                               </div>
 
-                              {/* Bottom progress bar */}
                               <div className="absolute bottom-0 inset-x-0 h-1 bg-white/25">
                                 <div
                                   className={`h-full ${watched ? 'bg-emerald-500' : 'bg-[#e71d2e]'}`}
@@ -515,25 +512,33 @@ export const CoursesPage: React.FC = () => {
                               </div>
                             </button>
 
-                            {/* Heading & Description cleanly below video thumbnail */}
-                            <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-                              <div className="space-y-1.5">
+                            {/* Heading & Description cleanly below (md+) or beside (mobile) */}
+                            <div className="p-3 md:p-4 flex-1 min-w-0 flex flex-col justify-between gap-2 md:gap-3">
+                              <div className="space-y-1">
+                                <div className="md:hidden text-[11px] font-semibold text-slate-500 tabular-nums">
+                                  Lesson {idx + 1}
+                                  {video.durationLabel ? ` · ${video.durationLabel}` : ''}
+                                  <span aria-hidden="true"> · </span>
+                                  <span className={watched ? 'text-emerald-700' : 'text-[#e71d2e]'}>
+                                    {watched ? 'Watched' : 'Pending'}
+                                  </span>
+                                </div>
                                 <button
                                   type="button"
                                   onClick={() => selectLessonForHero(video.id)}
-                                  className="font-display font-bold text-base text-slate-900 hover:text-[#2e3890] text-left cursor-pointer line-clamp-2"
+                                  className="font-display font-bold text-sm md:text-base text-slate-900 hover:text-[#2e3890] text-left cursor-pointer line-clamp-2"
                                 >
                                   {video.title}
                                 </button>
-                                <p className="text-xs sm:text-sm text-slate-600 line-clamp-2">
+                                <p className="hidden md:line-clamp-2 text-xs sm:text-sm text-slate-600">
                                   {video.description || 'Watch lesson video and complete the attached quiz.'}
                                 </p>
                               </div>
 
-                              <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
                                 <span className="text-slate-500 tabular-nums">
-                                  {watched ? '100% watched' : `${pct}% watched`}
-                                  {linkedQuiz ? ` · ${linkedQuiz.questions.length} Qs quiz` : ''}
+                                  {watched ? '100%' : `${pct}%`}
+                                  {linkedQuiz ? ` · ${linkedQuiz.questions.length} Qs` : ''}
                                 </span>
 
                                 {linkedQuiz ? (
@@ -543,7 +548,7 @@ export const CoursesPage: React.FC = () => {
                                       className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline whitespace-nowrap shrink-0"
                                     >
                                       <CheckCircle2 className="w-3.5 h-3.5" />
-                                      {attempt.score}/{attempt.maxScore} pts
+                                      {attempt.score}/{attempt.maxScore}
                                     </Link>
                                   ) : watched ? (
                                     <Link
@@ -559,12 +564,13 @@ export const CoursesPage: React.FC = () => {
                                     </span>
                                   )
                                 ) : (
-                                  <Link
-                                    to={`/courses/${course.id}/lessons/${video.id}`}
-                                    className="font-semibold text-[#2e3890] hover:underline whitespace-nowrap shrink-0"
+                                  <button
+                                    type="button"
+                                    onClick={() => selectLessonForHero(video.id)}
+                                    className="font-semibold text-[#2e3890] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
                                   >
-                                    Open Lesson
-                                  </Link>
+                                    Play
+                                  </button>
                                 )}
                               </div>
                             </div>
