@@ -275,6 +275,7 @@ const pgPool = rawDatabaseUrl
       connectionString: rawDatabaseUrl,
       ssl: usePgSsl ? { rejectUnauthorized: false } : false,
       max: 10,
+      connectionTimeoutMillis: 10000,
     })
   : null;
 
@@ -2481,6 +2482,11 @@ initStorage()
     );
   })
   .catch((err) => {
-    console.error('Failed to start server:', err);
+    console.error('Failed to start server:', err && err.message ? err.message : err);
+    if (err && (err.code === 'ENETUNREACH' || String(err.message || '').includes('ENETUNREACH'))) {
+      console.error(
+        'PostgreSQL IPv6 unreachable: In Supabase Connect, copy the Session/Transaction Pooler URI (IPv4 compatible) instead of the Direct db.*.supabase.co URI.'
+      );
+    }
     process.exit(1);
   });

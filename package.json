@@ -10,7 +10,7 @@
     "lint": "npx tsc --noEmit"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12.0"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
