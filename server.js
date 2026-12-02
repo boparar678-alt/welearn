@@ -264,7 +264,7 @@ function clearSessionCookie(res, req) {
 /* ------------------------------------------------------------------ */
 /* Database Layer (PostgreSQL via DATABASE_URL, or local JSON files)  */
 /* ------------------------------------------------------------------ */
-const rawDatabaseUrl = (process.env.DATABASE_URL || '').trim();
+const rawDatabaseUrl = (process.env.DATABASE_URL || '').trim().replace(/^['"]|['"]$/g, '');
 const usePgSsl =
   Boolean(rawDatabaseUrl) &&
   !/sslmode=disable/i.test(rawDatabaseUrl) &&
@@ -2482,10 +2482,15 @@ initStorage()
     );
   })
   .catch((err) => {
-    console.error('Failed to start server:', err && err.message ? err.message : err);
-    if (err && (err.code === 'ENETUNREACH' || String(err.message || '').includes('ENETUNREACH'))) {
+    const msg = err && err.message ? err.message : String(err);
+    console.error('Failed to start server:', msg);
+    if (err && (err.code === 'ENETUNREACH' || msg.includes('ENETUNREACH'))) {
       console.error(
         'PostgreSQL IPv6 unreachable: In Supabase Connect, copy the Session/Transaction Pooler URI (IPv4 compatible) instead of the Direct db.*.supabase.co URI.'
+      );
+    } else if (err && (err.code === '28P01' || msg.includes('password authentication failed'))) {
+      console.error(
+        'PostgreSQL auth failed: Check DATABASE_URL in Render Environment Variables. For Supabase Session/Transaction Pooler, username MUST be postgres.<project-ref> (not just postgres), and any special characters in the password must be URL-encoded.'
       );
     }
     process.exit(1);
