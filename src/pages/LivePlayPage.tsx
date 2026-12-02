@@ -69,11 +69,24 @@ const TILE_COLORS = [
 
 export const LivePlayPage: React.FC = () => {
   const { code: paramCode = '' } = useParams();
-  const { user, profile, getIdToken } = useAuth();
+  const { user, profile, loading: authLoading, getIdToken } = useAuth();
 
   const [codeInput, setCodeInput] = useState(paramCode.toUpperCase());
-  const [nameInput, setNameInput] = useState(profile?.displayName || '');
-  const [avatar, setAvatar] = useState(profile?.avatar || AVATAR_OPTIONS[0]);
+  const [nameInput, setNameInput] = useState(() => {
+    try {
+      return profile?.displayName || localStorage.getItem('welearn_player_name') || '';
+    } catch {
+      return profile?.displayName || '';
+    }
+  });
+  const [avatar, setAvatar] = useState(() => {
+    try {
+      const saved = localStorage.getItem('welearn_player_avatar');
+      return profile?.avatar || (saved && AVATAR_OPTIONS.includes(saved) ? saved : AVATAR_OPTIONS[0]);
+    } catch {
+      return profile?.avatar || AVATAR_OPTIONS[0];
+    }
+  });
   const [joinedCode, setJoinedCode] = useState('');
   const [state, setState] = useState<PublicState | null>(null);
   const [you, setYou] = useState<PersonalState | null>(null);
@@ -102,15 +115,19 @@ export const LivePlayPage: React.FC = () => {
     const clean = paramCode.trim().toUpperCase();
     if (!clean) return;
     setCodeInput(clean);
+    if (authLoading) return;
+
     const savedPid = localStorage.getItem(`welearn_pid_${clean}`);
+    const savedName = profile?.displayName || nameInput || localStorage.getItem('welearn_player_name') || '';
+    const savedAvatar = profile?.avatar || avatar || localStorage.getItem('welearn_player_avatar') || AVATAR_OPTIONS[0];
     if (savedPid || profile?.displayName) {
-      void connectAndJoin(clean, nameInput || profile?.displayName || '', avatar, savedPid || undefined);
+      void connectAndJoin(clean, savedName, savedAvatar, savedPid || undefined);
     }
     return () => {
       socketRef.current?.disconnect();
       socketRef.current = null;
     };
-  }, [paramCode]);
+  }, [paramCode, authLoading, profile?.uid]);
 
   async function connectAndJoin(code: string, name: string, chosenAvatar: string, existingPid?: string) {
     unlockAudio();
@@ -144,6 +161,14 @@ export const LivePlayPage: React.FC = () => {
           }
           if (res?.pid) {
             localStorage.setItem(`welearn_pid_${code}`, res.pid);
+          }
+          if (name.trim()) {
+            try {
+              localStorage.setItem('welearn_player_name', name.trim());
+              localStorage.setItem('welearn_player_avatar', chosenAvatar);
+            } catch {
+              // ignore storage errors
+            }
           }
           if (res?.state) {
             skewRef.current = res.state.now - Date.now();
@@ -356,10 +381,20 @@ export const LivePlayPage: React.FC = () => {
                 <span className="text-sm font-semibold text-slate-700">Your Name</span>
                 <input
                   type="text"
+                  name="playerName"
+                  autoComplete="name"
                   required
                   maxLength={30}
                   value={nameInput}
-                  onChange={(e) => setNameInput(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNameInput(val);
+                    try {
+                      if (val.trim()) localStorage.setItem('welearn_player_name', val.trim());
+                    } catch {
+                      // ignore
+                    }
+                  }}
                   placeholder="Enter your name"
                   className="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm"
                 />
@@ -372,7 +407,14 @@ export const LivePlayPage: React.FC = () => {
                     <button
                       key={a}
                       type="button"
-                      onClick={() => setAvatar(a)}
+                      onClick={() => {
+                        setAvatar(a);
+                        try {
+                          localStorage.setItem('welearn_player_avatar', a);
+                        } catch {
+                          // ignore
+                        }
+                      }}
                       className={`h-10 rounded-xl text-xl flex items-center justify-center border cursor-pointer ${
                         avatar === a
                           ? 'border-[#2e3890] bg-[#2e3890]/10'

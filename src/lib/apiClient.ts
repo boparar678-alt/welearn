@@ -1,11 +1,32 @@
-let inMemorySessionToken: string | null = null;
+const SESSION_TOKEN_KEY = 'welearn_auth_token';
+
+function readStoredToken(): string | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(SESSION_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage restriction
+  }
+  return null;
+}
+
+let inMemorySessionToken: string | null = readStoredToken();
 
 export function setSessionToken(token: string | null) {
   inMemorySessionToken = token;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (token) window.localStorage.setItem(SESSION_TOKEN_KEY, token);
+      else window.localStorage.removeItem(SESSION_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage restriction
+  }
 }
 
 export function getSessionToken(): string | null {
-  return inMemorySessionToken;
+  return inMemorySessionToken || readStoredToken();
 }
 
 export async function apiFetch<T = unknown>(

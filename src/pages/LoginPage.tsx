@@ -5,10 +5,22 @@ import { useAuth } from '../contexts/AuthContext';
 export const LoginPage: React.FC = () => {
   const { signInWithEmail, registerWithEmail, authError } = useAuth();
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(() => {
+    try {
+      return localStorage.getItem('welearn_last_email') || '';
+    } catch {
+      return '';
+    }
+  });
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
+  const [displayName, setDisplayName] = useState(() => {
+    try {
+      return localStorage.getItem('welearn_player_name') || '';
+    } catch {
+      return '';
+    }
+  });
   const [department, setDepartment] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -140,6 +152,8 @@ export const LoginPage: React.FC = () => {
                         <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                         <input
                           type="text"
+                          name="displayName"
+                          autoComplete="name"
                           required
                           maxLength={80}
                           value={displayName}
@@ -171,8 +185,9 @@ export const LoginPage: React.FC = () => {
                     <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="email"
+                      name="email"
                       required
-                      autoComplete="email"
+                      autoComplete={mode === 'login' ? 'username' : 'email'}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="name@aspiradiagnostics.com"

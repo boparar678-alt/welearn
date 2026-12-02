@@ -25,10 +25,8 @@ const DIST_DIR = path.join(__dirname, 'dist');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const SESSION_COOKIE_NAME = 'welearn_session';
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SESSION_SECRET =
-  (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) ||
-  crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+let SESSION_SECRET = (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) || '';
 
 const BOOTSTRAPPED_ADMIN_EMAILS = [
   'ajay.kumar@aspiradiagnostics.com',
@@ -571,6 +569,39 @@ async function seedHistoricalScores() {
   }
 }
 
+async function ensureSessionSecret() {
+  if (SESSION_SECRET) return;
+  if (pgPool) {
+    const res = await pgPool.query(
+      'SELECT data FROM welearn_records WHERE collection = $1 AND doc_id = $2',
+      ['serverConfig', 'auth']
+    );
+    const existing = res.rows[0] && res.rows[0].data && res.rows[0].data.sessionSecret;
+    if (typeof existing === 'string' && existing.length >= 32) {
+      SESSION_SECRET = existing;
+      return;
+    }
+    SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+    await pgUpsert('serverConfig', 'auth', { sessionSecret: SESSION_SECRET });
+    return;
+  }
+  const secretFile = path.join(DATA_DIR, 'session-secret.key');
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(secretFile)) {
+      const saved = fs.readFileSync(secretFile, 'utf8').trim();
+      if (saved.length >= 32) {
+        SESSION_SECRET = saved;
+        return;
+      }
+    }
+    SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, SESSION_SECRET, { mode: 0o600 });
+  } catch {
+    SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+  }
+}
+
 async function initStorage() {
   if (pgPool) {
     await pgPool.query(`
@@ -603,6 +634,7 @@ async function initStorage() {
     loadQuizzesFile();
     console.log('Using local JSON file storage in', DATA_DIR);
   }
+  await ensureSessionSecret();
   await seedHistoricalScores();
 }
 

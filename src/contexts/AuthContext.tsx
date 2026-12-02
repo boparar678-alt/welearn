@@ -36,6 +36,17 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function syncLocalIdentity(u: UserPrivate | null) {
+  if (!u) return;
+  try {
+    localStorage.setItem('welearn_player_name', u.displayName);
+    localStorage.setItem('welearn_player_avatar', u.avatar);
+    localStorage.setItem('welearn_last_email', u.email);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserPrivate | null>(null);
   const [loading, setLoading] = useState(true);
@@ -49,6 +60,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (res.user && res.token && isAllowedAspiraEmail(res.user.email)) {
           setSessionToken(res.token);
           setUser(res.user);
+          syncLocalIdentity(res.user);
         } else {
           setSessionToken(null);
           setUser(null);
@@ -85,6 +97,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setSessionToken(res.token);
       setUser(res.user);
+      syncLocalIdentity(res.user);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign in failed.';
       setAuthError(msg);
@@ -119,6 +132,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setSessionToken(res.token);
       setUser(res.user);
+      syncLocalIdentity(res.user);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Registration failed.';
       setAuthError(msg);
@@ -156,6 +170,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     if (res.user) {
       setUser(res.user);
+      syncLocalIdentity(res.user);
     }
   }
 
