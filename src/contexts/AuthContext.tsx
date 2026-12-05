@@ -13,6 +13,8 @@ const DOMAIN_ERROR_MSG =
 interface AuthResponse {
   user: UserPrivate | null;
   token: string | null;
+  hasUsers?: boolean;
+  storage?: 'postgres' | 'file';
 }
 
 interface AuthContextValue {
@@ -20,6 +22,8 @@ interface AuthContextValue {
   profile: UserPrivate | null;
   loading: boolean;
   authError: string | null;
+  hasUsers: boolean | null;
+  storageMode: 'postgres' | 'file' | null;
   isAdmin: boolean;
   isHost: boolean;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -52,12 +56,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<UserPrivate | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [hasUsers, setHasUsers] = useState<boolean | null>(null);
+  const [storageMode, setStorageMode] = useState<'postgres' | 'file' | null>(null);
 
   useEffect(() => {
     let active = true;
     apiFetch<AuthResponse>('/api/auth/me')
       .then((res) => {
         if (!active) return;
+        if (typeof res.hasUsers === 'boolean') setHasUsers(res.hasUsers);
+        if (res.storage) setStorageMode(res.storage);
         if (res.user && res.token && isAllowedAspiraEmail(res.user.email)) {
           setSessionToken(res.token);
           setUser(res.user);
@@ -133,6 +141,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setSessionToken(res.token);
       setUser(res.user);
+      setHasUsers(true);
       syncLocalIdentity(res.user);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Registration failed.';
@@ -202,6 +211,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         profile: user,
         loading,
         authError,
+        hasUsers,
+        storageMode,
         isAdmin,
         isHost,
         signInWithEmail,

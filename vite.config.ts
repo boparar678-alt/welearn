@@ -5,6 +5,10 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   publicDir: 'public',
+  server: {
+    allowedHosts: true,
+    hmr: false,
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

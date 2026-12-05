@@ -1,16 +1,16 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { CheckCircle2, Play, Trash2 } from 'lucide-react';
+import { extractYouTubeId } from './VideoPlayer';
 import type { Course, CourseVideo, VideoProgress } from '../lib/types';
 
 interface CourseCardProps {
   course: Course;
   videos: CourseVideo[];
   progressMap: Record<string, VideoProgress>;
-  isActive: boolean;
   isAdmin: boolean;
   confirmingRemove: boolean;
   removing: boolean;
-  onSelectCourse: (courseId: string) => void;
   onRequestRemove: (courseId: string) => void;
   onConfirmRemove: (courseId: string) => void;
   onCancelRemove: () => void;
@@ -55,143 +55,110 @@ export const CourseCard: React.FC<CourseCardProps> = ({
   course,
   videos,
   progressMap,
-  isActive,
   isAdmin,
   confirmingRemove,
   removing,
-  onSelectCourse,
   onRequestRemove,
   onConfirmRemove,
   onCancelRemove,
 }) => {
+  const [thumbFailed, setThumbFailed] = useState(false);
+
   const { totalVideos, completedVideos, completionPercent } = calculateCourseCompletion(
     videos,
     progressMap
   );
   const isCourseCompleted = totalVideos > 0 && completedVideos === totalVideos;
 
-  return (
-    <article
-      className={`bg-white border rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4 transition-colors ${
-        isActive
-          ? 'border-[#2e3890] ring-1 ring-[#2e3890]/20'
-          : 'border-slate-200 hover:border-slate-300'
-      }`}
-    >
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
-          <span className="truncate">
-            <span className="font-semibold text-[#2e3890]">{course.category || 'Training'}</span>
-            <span aria-hidden="true"> · </span>
-            <span className="tabular-nums">
-              {totalVideos} {totalVideos === 1 ? 'lesson' : 'lessons'}
+  const targetVideo =
+    videos.find((v) => !progressMap[v.id]?.completed) || videos[0];
+  const ytId = targetVideo ? extractYouTubeId(targetVideo.videoUrl) : null;
+  const thumbUrl = ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : null;
+  const lessonHref = targetVideo
+    ? `/courses/${course.id}/lessons/${targetVideo.id}`
+    : null;
+
+  const videoBox = (
+    <div className="relative aspect-video w-full bg-slate-900 rounded-xl overflow-hidden border border-slate-200 group">
+      {targetVideo ? (
+        <>
+          {thumbUrl && !thumbFailed ? (
+            <img
+              src={thumbUrl}
+              alt={course.title}
+              referrerPolicy="no-referrer"
+              onError={() => setThumbFailed(true)}
+              className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
+            />
+          ) : !ytId ? (
+            <video
+              src={`${targetVideo.videoUrl}#t=0.5`}
+              preload="metadata"
+              muted
+              playsInline
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <div className="w-full h-full bg-gradient-to-br from-[#2e3890] to-slate-900" />
+          )}
+
+          <div className="absolute inset-0 bg-black/20 group-hover:bg-black/30 transition-colors" />
+
+          <span className="absolute inset-0 flex items-center justify-center">
+            <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-white/95 text-[#2e3890] flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+              <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current ml-0.5" />
             </span>
           </span>
-          {isActive && (
-            <span className="text-[11px] font-bold text-[#2e3890] shrink-0">
-              Active
-            </span>
-          )}
+        </>
+      ) : (
+        <div className="w-full h-full flex items-center justify-center text-xs text-slate-400">
+          No video yet
         </div>
+      )}
+    </div>
+  );
 
-        <button
-          type="button"
-          onClick={() => onSelectCourse(course.id)}
-          disabled={totalVideos === 0}
-          className="text-left block w-full cursor-pointer disabled:cursor-default group"
-        >
-          <h3 className="font-display text-base sm:text-lg font-bold text-slate-900 group-hover:text-[#2e3890] transition-colors line-clamp-2">
-            {course.title}
-          </h3>
-        </button>
+  return (
+    <article className="flex flex-col gap-2">
+      {lessonHref ? (
+        <Link to={lessonHref} className="block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2e3890] rounded-xl">
+          {videoBox}
+        </Link>
+      ) : (
+        videoBox
+      )}
 
-        {course.description && (
-          <p className="text-xs sm:text-sm text-slate-600 line-clamp-2 leading-relaxed">
-            {course.description}
-          </p>
-        )}
-      </div>
-
-      <div className="space-y-3">
-        {/* Course Completion Visual Progress Bar */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span
-              className={`inline-flex items-center gap-1 font-semibold ${
-                isCourseCompleted ? 'text-emerald-700' : 'text-slate-700'
-              }`}
+      {/* Course Progress Bar Box directly below the Video Box */}
+      <div className="bg-white border border-slate-200 rounded-xl px-3 py-2.5 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          {lessonHref ? (
+            <Link
+              to={lessonHref}
+              className="font-display text-xs sm:text-sm font-bold text-slate-900 hover:text-[#2e3890] truncate"
             >
-              {isCourseCompleted && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
-              {isCourseCompleted ? 'Completed' : 'Course Progress'}
-            </span>
-            <span className="tabular-nums">
-              <strong
-                className={isCourseCompleted ? 'text-emerald-700' : 'text-[#2e3890]'}
-              >
-                {completionPercent}%
-              </strong>
-              <span className="text-slate-500">
-                {' '}({completedVideos}/{totalVideos})
-              </span>
-            </span>
-          </div>
-
-          <div
-            role="progressbar"
-            aria-label={`${course.title} completion`}
-            aria-valuenow={completionPercent}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            className="h-2 w-full bg-slate-100 rounded-full overflow-hidden"
-          >
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                isCourseCompleted ? 'bg-emerald-600' : 'bg-[#2e3890]'
-              }`}
-              style={{ width: `${completionPercent}%` }}
-            />
-          </div>
-        </div>
-
-        <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-          {totalVideos === 0 ? (
-            <span className="text-xs text-slate-500">No videos added yet</span>
+              {course.title}
+            </Link>
           ) : (
-            <button
-              type="button"
-              onClick={() => onSelectCourse(course.id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                isActive
-                  ? 'bg-[#2e3890]/10 text-[#2e3890]'
-                  : 'bg-[#2e3890] hover:bg-[#232b73] text-white'
-              }`}
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              {isActive
-                ? 'Playing Above'
-                : completedVideos > 0 && !isCourseCompleted
-                ? 'Resume Course'
-                : isCourseCompleted
-                ? 'Review Course'
-                : 'Start Course'}
-            </button>
+            <span className="font-display text-xs sm:text-sm font-bold text-slate-900 truncate">
+              {course.title}
+            </span>
           )}
 
           {isAdmin &&
             (confirmingRemove ? (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   disabled={removing}
                   onClick={() => onConfirmRemove(course.id)}
-                  className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  {removing ? 'Removing...' : 'Confirm'}
+                  {removing ? '...' : 'Confirm'}
                 </button>
                 <button
                   type="button"
                   onClick={onCancelRemove}
-                  className="px-2 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                  className="px-1.5 py-0.5 text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -199,13 +166,49 @@ export const CourseCard: React.FC<CourseCardProps> = ({
             ) : (
               <button
                 type="button"
+                aria-label={`Remove ${course.title}`}
                 onClick={() => onRequestRemove(course.id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Remove
               </button>
             ))}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs">
+          <span
+            className={`inline-flex items-center gap-1 font-semibold ${
+              isCourseCompleted ? 'text-emerald-700' : 'text-slate-600'
+            }`}
+          >
+            {isCourseCompleted && (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            )}
+            Course Progress
+          </span>
+          <span
+            className={`font-bold tabular-nums ${
+              isCourseCompleted ? 'text-emerald-700' : 'text-[#2e3890]'
+            }`}
+          >
+            {completionPercent}%
+          </span>
+        </div>
+
+        <div
+          role="progressbar"
+          aria-label={`${course.title} progress`}
+          aria-valuenow={completionPercent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="h-2 w-full bg-slate-100 rounded-full overflow-hidden"
+        >
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${
+              isCourseCompleted ? 'bg-emerald-600' : 'bg-[#2e3890]'
+            }`}
+            style={{ width: `${completionPercent}%` }}
+          />
         </div>
       </div>
     </article>

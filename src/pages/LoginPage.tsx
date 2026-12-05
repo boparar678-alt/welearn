@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
-import { BookOpen, ClipboardCheck, Lock, Mail, Trophy, User } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { BookOpen, ClipboardCheck, Info, Lock, Mail, Trophy, User } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 
 export const LoginPage: React.FC = () => {
-  const { signInWithEmail, registerWithEmail, authError } = useAuth();
+  const { signInWithEmail, registerWithEmail, authError, hasUsers, storageMode } = useAuth();
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [didAutoSelectRegister, setDidAutoSelectRegister] = useState(false);
   const [email, setEmail] = useState(() => {
     try {
       return localStorage.getItem('welearn_last_email') || '';
@@ -24,6 +25,13 @@ export const LoginPage: React.FC = () => {
   const [department, setDepartment] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (hasUsers === false && !didAutoSelectRegister) {
+      setMode('register');
+      setDidAutoSelectRegister(true);
+    }
+  }, [hasUsers, didAutoSelectRegister]);
 
   const activeError = localError || authError;
 
@@ -134,12 +142,42 @@ export const LoginPage: React.FC = () => {
                 </button>
               </div>
 
+              {hasUsers === false && (
+                <div className="px-4 py-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs sm:text-sm flex items-start gap-2.5 text-left">
+                  <Info className="w-4 h-4 text-[#2e3890] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-semibold">Fresh Preview Database (0 accounts)</p>
+                    <p className="text-indigo-900/90 leading-relaxed">
+                      {storageMode === 'file'
+                        ? 'This preview uses its own local database separate from your live Render site, so your live password is not stored here yet. Create your account below to sign in and preview.'
+                        : 'No accounts exist in this database yet. Create your account below to get started.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {activeError && (
                 <div
                   role="alert"
-                  className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-sm font-semibold"
+                  className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-sm font-semibold space-y-1 text-left"
                 >
-                  {activeError}
+                  <p>{activeError}</p>
+                  {hasUsers === false && mode === 'login' && (
+                    <p className="text-xs font-medium text-rose-800">
+                      No accounts exist in this database yet — switch to{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLocalError(null);
+                          setMode('register');
+                        }}
+                        className="underline font-bold cursor-pointer"
+                      >
+                        Create Account
+                      </button>{' '}
+                      first.
+                    </p>
+                  )}
                 </div>
               )}
 

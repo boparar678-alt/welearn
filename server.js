@@ -1185,13 +1185,17 @@ function resumeAll() {
 /* Auth REST API                                                      */
 /* ------------------------------------------------------------------ */
 app.get('/api/auth/me', (req, res) => {
+  const hasUsers = Object.keys(appDb.users).length > 0;
+  const storage = pgPool ? 'postgres' : 'file';
   const authCtx = resolveAuthFromRequest(req);
   if (!authCtx) {
-    return res.json({ user: null, token: null });
+    return res.json({ user: null, token: null, hasUsers, storage });
   }
   return res.json({
     user: sanitizeUser(authCtx.user),
     token: authCtx.token,
+    hasUsers,
+    storage,
   });
 });
 
@@ -2439,7 +2443,7 @@ async function mountFrontend() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     viteServer = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, allowedHosts: true },
       appType: 'spa',
     });
     app.use((req, res, next) => {
