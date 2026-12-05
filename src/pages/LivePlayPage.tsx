@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { CheckCircle2, Volume2, VolumeX, XCircle } from 'lucide-react';
+import { CheckCircle2, Lock, Volume2, VolumeX, XCircle } from 'lucide-react';
+import {
+  ExamShieldOverlay,
+  ExamWatermark,
+  exitFullscreenSafely,
+  useExamGuard,
+} from '../components/ExamGuard';
 import { useAuth } from '../contexts/AuthContext';
 import { recordLiveScoreForPlayer } from '../lib/dbService';
 import {
@@ -266,6 +272,7 @@ export const LivePlayPage: React.FC = () => {
     }
 
     if (state.status === 'ended' && state.runId) {
+      exitFullscreenSafely();
       if (endedCelebratedRef.current !== state.runId) {
         endedCelebratedRef.current = state.runId;
         playFanfare();
@@ -293,6 +300,30 @@ export const LivePlayPage: React.FC = () => {
     }
   }, [state, you, user, profile]);
 
+  const isLiveLocked = Boolean(
+    joinedCode && state && (state.status === 'lobby' || state.status === 'running')
+  );
+  const isLiveExamActive = Boolean(joinedCode && state && state.status === 'running');
+  const liveViolationKey = joinedCode ? `welearn_live_viol_${joinedCode}` : undefined;
+
+  const {
+    shieldReason,
+    violations,
+    navWarning,
+    enterFullscreen,
+    resumeExam,
+  } = useExamGuard({
+    active: isLiveExamActive,
+    lockNavigation: isLiveLocked,
+    sessionViolationKey: liveViolationKey,
+  });
+
+  useEffect(() => {
+    if (kicked) {
+      exitFullscreenSafely();
+    }
+  }, [kicked]);
+
   function handleJoinSubmit(e: React.FormEvent) {
     e.preventDefault();
     const clean = codeInput.trim().toUpperCase();
@@ -304,6 +335,7 @@ export const LivePlayPage: React.FC = () => {
       setJoinError('Enter your display name.');
       return;
     }
+    void enterFullscreen();
     void connectAndJoin(clean, nameInput, avatar);
   }
 
@@ -328,34 +360,64 @@ export const LivePlayPage: React.FC = () => {
   const isMe = (row: LeaderboardRow) =>
     (you?.uid && row.uid && row.uid === you.uid) || (you?.name && row.name === you.name);
 
-  return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Standalone Non-Linking Brand Header — No Navigation to Courses/Home/Admin */}
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between">
-          <img
-            src="/assets/aistudio/welearn-logo-wide_2104f581.svg"
-            alt="WeLearn by Aspira"
-            className="h-9 w-auto block"
-          />
-          <button
-            type="button"
-            onClick={() => setMuted(setSfxMuted(!muted))}
-            className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
-          >
-            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-        </div>
-      </header>
+  const watermarkLabel = `${you?.name || nameInput || profile?.displayName || ''}${
+    profile?.email ? ` · ${profile.email}` : ''
+  }`;
 
-      <main className="flex-1 flex items-center justify-center px-4 py-8">
-        <div className={`w-full ${state?.status === 'running' ? 'max-w-5xl' : 'max-w-2xl'}`}>
-          {kicked && (
-            <div className="mb-4 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium text-center">
-              You were removed from the session by the host.
+  return (
+    <>
+      <div className="hidden print:block max-w-xl mx-auto p-12 text-center font-bold text-slate-900">
+        Printing or capturing live quiz screens is disabled.
+      </div>
+
+      <div
+        className={`min-h-screen bg-slate-50 flex flex-col ${
+          isLiveExamActive ? 'exam-protected relative' : ''
+        } ${shieldReason ? 'blur-md pointer-events-none' : ''}`}
+        onContextMenu={isLiveExamActive ? (e) => e.preventDefault() : undefined}
+        onDragStart={isLiveExamActive ? (e) => e.preventDefault() : undefined}
+      >
+        {isLiveExamActive && <ExamWatermark label={watermarkLabel} />}
+
+        {/* Standalone Non-Linking Brand Header — No Navigation to Courses/Home/Admin */}
+        <header className="bg-white border-b border-slate-200">
+          <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+            <img
+              src="/assets/aistudio/welearn-logo-wide_2104f581.svg"
+              alt="WeLearn by Aspira"
+              className="h-9 w-auto block"
+            />
+            <div className="flex items-center gap-2">
+              {isLiveLocked && (
+                <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold">
+                  <Lock className="w-3.5 h-3.5" />
+                  Quiz Locked
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setMuted(setSfxMuted(!muted))}
+                className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+                aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+              >
+                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
             </div>
-          )}
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center px-4 py-8 relative z-10">
+          <div className={`w-full ${state?.status === 'running' ? 'max-w-5xl' : 'max-w-2xl'}`}>
+            {navWarning && (
+              <div className="mb-4 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold text-center">
+                {navWarning}
+              </div>
+            )}
+            {kicked && (
+              <div className="mb-4 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium text-center">
+                You were removed from the session by the host.
+              </div>
+            )}
 
           {!joinedCode || !state ? (
             <form
@@ -710,5 +772,12 @@ export const LivePlayPage: React.FC = () => {
         </div>
       </main>
     </div>
+
+    <ExamShieldOverlay
+      reason={isLiveExamActive ? shieldReason : null}
+      violations={violations}
+      onResume={() => void resumeExam()}
+    />
+  </>
   );
 };

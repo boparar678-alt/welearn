@@ -27,6 +27,16 @@ export const Navbar: React.FC = () => {
   const [liveQuizzes, setLiveQuizzes] = useState<LiveQuiz[]>([]);
   const [progressMap, setProgressMap] = useState<Record<string, VideoProgress>>({});
   const [attemptMap, setAttemptMap] = useState<Record<string, QuizAttempt>>({});
+  const [examLocked, setExamLocked] = useState(false);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ locked?: boolean }>).detail;
+      setExamLocked(Boolean(detail?.locked));
+    };
+    window.addEventListener('welearn:exam-lock', handler);
+    return () => window.removeEventListener('welearn:exam-lock', handler);
+  }, []);
 
   useEffect(() => {
     if (!user || !profile) {
@@ -107,15 +117,25 @@ export const Navbar: React.FC = () => {
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
-        <Link to="/courses" className="shrink-0 flex items-center">
-          <img
-            src="/assets/aistudio/welearn-logo-wide_2104f581.svg"
-            alt="WeLearn by Aspira"
-            className="h-8 sm:h-10 w-auto block"
-          />
-        </Link>
+        {examLocked ? (
+          <div className="shrink-0 flex items-center">
+            <img
+              src="/assets/aistudio/welearn-logo-wide_2104f581.svg"
+              alt="WeLearn by Aspira"
+              className="h-8 sm:h-10 w-auto block"
+            />
+          </div>
+        ) : (
+          <Link to="/courses" className="shrink-0 flex items-center">
+            <img
+              src="/assets/aistudio/welearn-logo-wide_2104f581.svg"
+              alt="WeLearn by Aspira"
+              className="h-8 sm:h-10 w-auto block"
+            />
+          </Link>
+        )}
 
-        {profile && (
+        {profile && !examLocked && (
           <nav className="hidden md:flex items-center gap-6" aria-label="Primary navigation">
             <NavLink to="/courses" className={linkClass}>
               <span>Courses</span>
@@ -136,19 +156,36 @@ export const Navbar: React.FC = () => {
           </nav>
         )}
 
+        {profile && examLocked && (
+          <div className="text-xs font-bold uppercase tracking-wider text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1 rounded-lg">
+            Assessment Locked · Complete Quiz to Navigate
+          </div>
+        )}
+
         <div className="flex items-center gap-3 shrink-0">
           {profile ? (
-            <Link
-              to="/profile"
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0"
-            >
-              <span className="text-lg leading-none" aria-hidden="true">
-                {profile.avatar}
-              </span>
-              <span className="text-sm font-semibold text-slate-800 max-w-[130px] truncate">
-                {profile.displayName}
-              </span>
-            </Link>
+            examLocked ? (
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 whitespace-nowrap shrink-0">
+                <span className="text-lg leading-none" aria-hidden="true">
+                  {profile.avatar}
+                </span>
+                <span className="text-sm font-semibold text-slate-800 max-w-[130px] truncate">
+                  {profile.displayName}
+                </span>
+              </div>
+            ) : (
+              <Link
+                to="/profile"
+                className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span className="text-lg leading-none" aria-hidden="true">
+                  {profile.avatar}
+                </span>
+                <span className="text-sm font-semibold text-slate-800 max-w-[130px] truncate">
+                  {profile.displayName}
+                </span>
+              </Link>
+            )
           ) : (
             <Link
               to="/courses"
@@ -160,7 +197,7 @@ export const Navbar: React.FC = () => {
         </div>
       </div>
 
-      {profile && (
+      {profile && !examLocked && (
         <nav
           className="md:hidden flex items-center justify-around border-t border-slate-100 px-2 py-1.5 bg-white"
           aria-label="Mobile navigation"

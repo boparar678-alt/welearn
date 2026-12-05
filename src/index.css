@@ -57,3 +57,16 @@
     animation: none !important;
   }
 }
+
+.exam-protected {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+@media print {
+  .exam-protected {
+    display: none !important;
+  }
+}
+
