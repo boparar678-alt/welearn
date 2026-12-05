@@ -320,6 +320,7 @@ export async function saveVideoProgress(params: {
 export async function submitVideoQuizAttempt(params: {
   quizId: string;
   choices: Record<number, number>;
+  timedOut?: boolean;
 }): Promise<{ attempt: QuizAttempt; scoreEntry: ScoreEntry }> {
   const res = await apiFetch<{ attempt: QuizAttempt; scoreEntry: ScoreEntry }>(
     '/api/data/quiz-attempts',
@@ -472,6 +473,7 @@ export async function saveVideoQuiz(
     title: string;
     pointsPerQuestion: number;
     passPercent: number;
+    secondsPerQuestion?: number;
     published: boolean;
     questions: QuizQuestion[];
   }

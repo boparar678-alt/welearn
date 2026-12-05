@@ -1553,6 +1553,7 @@ app.post('/api/data/video-quizzes', requireAdmin, async (req, res) => {
       qz.title = String(b.title || qz.title).trim().slice(0, 150) || qz.title;
       qz.pointsPerQuestion = clampInt(b.pointsPerQuestion, 10, 1000, 100);
       qz.passPercent = clampInt(b.passPercent, 0, 100, 60);
+      qz.secondsPerQuestion = clampInt(b.secondsPerQuestion, 5, 300, qz.secondsPerQuestion || 30);
       qz.published = b.published === undefined ? qz.published : Boolean(b.published);
       qz.questions = questions;
       qz.updatedAt = now;
@@ -1565,6 +1566,7 @@ app.post('/api/data/video-quizzes', requireAdmin, async (req, res) => {
         title: String(b.title || `${video.title} — Quiz`).trim().slice(0, 150),
         pointsPerQuestion: clampInt(b.pointsPerQuestion, 10, 1000, 100),
         passPercent: clampInt(b.passPercent, 0, 100, 60),
+        secondsPerQuestion: clampInt(b.secondsPerQuestion, 5, 300, 30),
         published: b.published === undefined ? true : Boolean(b.published),
         questions,
         createdBy: req.user.uid,
@@ -1661,13 +1663,17 @@ app.post('/api/data/quiz-attempts', requireAuth, async (req, res) => {
       return res.status(409).json({ error: 'You have already completed this quiz.' });
     }
 
+    const timedOut = Boolean(b.timedOut);
     const choicesObj = b.choices && typeof b.choices === 'object' ? b.choices : {};
     const answers = quiz.questions.map((q, idx) => {
-      const choice = parseInt(choicesObj[idx], 10);
-      if (!(choice >= 0 && choice < q.options.length)) {
+      const rawChoice = choicesObj[idx];
+      const parsed = rawChoice === undefined || rawChoice === null ? NaN : parseInt(rawChoice, 10);
+      const validChoice = Number.isInteger(parsed) && parsed >= 0 && parsed < q.options.length;
+      if (!validChoice && !timedOut) {
         throw new Error(`Please answer question ${idx + 1}.`);
       }
-      const ok = choice === q.answer;
+      const choice = validChoice ? parsed : -1;
+      const ok = validChoice && choice === q.answer;
       const pts = ok ? quiz.pointsPerQuestion : 0;
       return {
         qIndex: idx,
@@ -1699,6 +1705,7 @@ app.post('/api/data/quiz-attempts', requireAuth, async (req, res) => {
       totalQuestions: quiz.questions.length,
       passed,
       answers,
+      timedOut,
       quarterKey: period.quarterKey,
       fyKey: period.fyKey,
       submittedAt: now,

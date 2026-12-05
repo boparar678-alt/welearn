@@ -65,6 +65,7 @@ export interface VideoQuiz {
   title: string;
   pointsPerQuestion: number;
   passPercent: number;
+  secondsPerQuestion?: number;
   published: boolean;
   questions: QuizQuestion[];
   createdBy: string;
@@ -105,6 +106,7 @@ export interface QuizAttempt {
   totalQuestions: number;
   passed: boolean;
   answers: AttemptAnswer[];
+  timedOut?: boolean;
   quarterKey: string;
   fyKey: string;
   submittedAt?: unknown;

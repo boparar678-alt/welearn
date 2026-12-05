@@ -136,7 +136,17 @@ export const LessonPage: React.FC = () => {
               {linkedQuiz.title}
             </h2>
             <p className="text-sm text-slate-600">
-              {linkedQuiz.questions.length} questions · {linkedQuiz.pointsPerQuestion} pts/question · Pass threshold {linkedQuiz.passPercent}%
+              {linkedQuiz.questions.length} questions ·{' '}
+              {(() => {
+                const sec =
+                  (linkedQuiz.secondsPerQuestion && linkedQuiz.secondsPerQuestion > 0
+                    ? linkedQuiz.secondsPerQuestion
+                    : 30) * linkedQuiz.questions.length;
+                const m = Math.floor(sec / 60);
+                const s = sec % 60;
+                return `${m}m ${String(s).padStart(2, '0')}s timer`;
+              })()}{' '}
+              · {linkedQuiz.pointsPerQuestion} pts/question · Pass threshold {linkedQuiz.passPercent}%
             </p>
           </div>
 

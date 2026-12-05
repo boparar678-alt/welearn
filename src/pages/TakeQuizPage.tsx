@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Lock, PlayCircle, XCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock, Lock, PlayCircle, XCircle } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   submitVideoQuizAttempt,
@@ -13,6 +13,13 @@ import type { QuizAttempt, VideoProgress, VideoQuiz } from '../lib/types';
 
 const LETTERS = 'ABCDEF';
 
+function formatCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export const TakeQuizPage: React.FC = () => {
   const { quizId = '' } = useParams();
   const { user, profile } = useAuth();
@@ -24,6 +31,16 @@ export const TakeQuizPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [justSubmitted, setJustSubmitted] = useState(false);
+  const [startedAtMs, setStartedAtMs] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const choicesRef = useRef<Record<number, number>>({});
+  const submittingRef = useRef(false);
+  const autoSubmitTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    choicesRef.current = choices;
+  }, [choices]);
 
   useEffect(() => {
     if (!user) return;
@@ -38,6 +55,142 @@ export const TakeQuizPage: React.FC = () => {
   const quiz = quizzes.find((q) => q.id === quizId);
   const videoCompleted = quiz ? Boolean(progressMap[quiz.videoId]?.completed) : false;
   const existingAttempt = quiz ? attemptMap[quiz.id] : undefined;
+  const sessionKey = user && quiz ? `welearn_vq_session_${user.uid}_${quiz.id}` : '';
+  const isActiveAttempt = Boolean(
+    user && quiz && videoCompleted && !existingAttempt && quiz.questions.length > 0
+  );
+
+  const secPerQuestion =
+    quiz?.secondsPerQuestion && quiz.secondsPerQuestion > 0 ? quiz.secondsPerQuestion : 30;
+  const totalSeconds = quiz ? Math.max(10, quiz.questions.length * secPerQuestion) : 0;
+
+  // Clear saved draft once an attempt exists
+  useEffect(() => {
+    if (existingAttempt && sessionKey) {
+      try {
+        localStorage.removeItem(sessionKey);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [existingAttempt, sessionKey]);
+
+  // Initialize or restore startedAt and draft choices for this quiz session
+  useEffect(() => {
+    if (!isActiveAttempt || !sessionKey) return;
+    let initialStart = Date.now();
+    let restoredChoices: Record<number, number> = {};
+    try {
+      const raw = localStorage.getItem(sessionKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          startedAt?: number;
+          choices?: Record<string, number>;
+        };
+        if (typeof parsed.startedAt === 'number' && Number.isFinite(parsed.startedAt)) {
+          initialStart = parsed.startedAt;
+        }
+        if (parsed.choices && typeof parsed.choices === 'object') {
+          for (const [k, v] of Object.entries(parsed.choices)) {
+            const idx = Number(k);
+            if (Number.isInteger(idx) && typeof v === 'number') {
+              restoredChoices[idx] = v;
+            }
+          }
+        }
+      } else {
+        localStorage.setItem(
+          sessionKey,
+          JSON.stringify({ startedAt: initialStart, choices: {} })
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setStartedAtMs(initialStart);
+    setNowMs(Date.now());
+    if (Object.keys(restoredChoices).length > 0) {
+      choicesRef.current = restoredChoices;
+      setChoices(restoredChoices);
+    }
+  }, [isActiveAttempt, sessionKey]);
+
+  // Smooth countdown tick without timer drift
+  useEffect(() => {
+    if (!isActiveAttempt || startedAtMs === null) return;
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [isActiveAttempt, startedAtMs]);
+
+  useEffect(() => {
+    return () => {
+      if (autoSubmitTimerRef.current !== null) {
+        window.clearTimeout(autoSubmitTimerRef.current);
+      }
+    };
+  }, []);
+
+  const performSubmit = useCallback(
+    async (targetChoices: Record<number, number>, timedOut: boolean) => {
+      if (!user || !profile || !quiz || submittingRef.current) return;
+      if (autoSubmitTimerRef.current !== null) {
+        window.clearTimeout(autoSubmitTimerRef.current);
+        autoSubmitTimerRef.current = null;
+      }
+      submittingRef.current = true;
+      setSubmitting(true);
+      setSubmitError(null);
+      try {
+        const { attempt } = await submitVideoQuizAttempt({
+          quizId: quiz.id,
+          choices: targetChoices,
+          timedOut,
+        });
+
+        if (sessionKey) {
+          try {
+            localStorage.removeItem(sessionKey);
+          } catch {
+            // ignore storage errors
+          }
+        }
+
+        setJustSubmitted(true);
+        if (attempt.passed) {
+          playFanfare();
+          launchCelebration();
+        } else if (attempt.correctCount > 0) {
+          playCorrect();
+        } else {
+          playWrong();
+        }
+      } catch (err) {
+        submittingRef.current = false;
+        setSubmitError(err instanceof Error ? err.message : 'Failed to submit quiz.');
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [user, profile, quiz, sessionKey]
+  );
+
+  const elapsedSeconds =
+    startedAtMs !== null ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : 0;
+  const remainingSeconds = Math.max(0, totalSeconds - elapsedSeconds);
+
+  // Auto-submit when timer expires
+  useEffect(() => {
+    if (
+      isActiveAttempt &&
+      startedAtMs !== null &&
+      remainingSeconds <= 0 &&
+      !submittingRef.current
+    ) {
+      void performSubmit(choicesRef.current, true);
+    }
+  }, [isActiveAttempt, startedAtMs, remainingSeconds, performSubmit]);
 
   if (!quiz) {
     return (
@@ -90,32 +243,49 @@ export const TakeQuizPage: React.FC = () => {
   }
 
   const allAnswered = quiz.questions.every((_, idx) => typeof choices[idx] === 'number');
+  const answeredCount = quiz.questions.filter((_, idx) => typeof choices[idx] === 'number').length;
+  const timePct = totalSeconds > 0 ? Math.max(0, Math.min(100, (remainingSeconds / totalSeconds) * 100)) : 0;
+  const isCriticalTime = remainingSeconds <= 15;
+  const isLowTime = !isCriticalTime && (remainingSeconds <= 60 || timePct <= 25);
+
+  function handleSelectOption(qIndex: number, optIndex: number) {
+    if (submittingRef.current || remainingSeconds <= 0) return;
+    playTap();
+    const nextChoices = { ...choicesRef.current, [qIndex]: optIndex };
+    choicesRef.current = nextChoices;
+    setChoices(nextChoices);
+
+    if (sessionKey) {
+      try {
+        localStorage.setItem(
+          sessionKey,
+          JSON.stringify({
+            startedAt: startedAtMs ?? Date.now(),
+            choices: nextChoices,
+          })
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const nowAllAnswered = quiz!.questions.every(
+      (_, idx) => typeof nextChoices[idx] === 'number'
+    );
+    if (nowAllAnswered) {
+      if (autoSubmitTimerRef.current !== null) {
+        window.clearTimeout(autoSubmitTimerRef.current);
+      }
+      autoSubmitTimerRef.current = window.setTimeout(() => {
+        void performSubmit(choicesRef.current, false);
+      }, 250);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!user || !profile || !quiz || !allAnswered || submitting) return;
-    setSubmitting(true);
-    setSubmitError(null);
-    try {
-      const { attempt } = await submitVideoQuizAttempt({
-        quizId: quiz.id,
-        choices,
-      });
-
-      setJustSubmitted(true);
-      if (attempt.passed) {
-        playFanfare();
-        launchCelebration();
-      } else if (attempt.correctCount > 0) {
-        playCorrect();
-      } else {
-        playWrong();
-      }
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Failed to submit quiz.');
-    } finally {
-      setSubmitting(false);
-    }
+    if (!allAnswered && remainingSeconds > 0) return;
+    await performSubmit(choicesRef.current, remainingSeconds <= 0);
   }
 
   if (existingAttempt) {
@@ -154,7 +324,11 @@ export const TakeQuizPage: React.FC = () => {
                   existingAttempt.passed ? 'text-emerald-700' : 'text-amber-700'
                 }`}
               >
-                {existingAttempt.passed ? 'Assessment Passed' : 'Assessment Completed'}
+                {existingAttempt.passed
+                  ? 'Assessment Passed'
+                  : existingAttempt.timedOut
+                    ? 'Time Expired · Auto-Submitted'
+                    : 'Assessment Completed'}
               </div>
               <h1 className="font-display text-2xl font-extrabold text-slate-900">
                 {quiz.title}
@@ -176,6 +350,7 @@ export const TakeQuizPage: React.FC = () => {
         <div className="space-y-4">
           {quiz.questions.map((q, idx) => {
             const ans = existingAttempt.answers.find((a) => a.qIndex === idx);
+            const unanswered = !ans || ans.choice < 0;
             return (
               <div
                 key={idx}
@@ -191,7 +366,8 @@ export const TakeQuizPage: React.FC = () => {
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 shrink-0">
-                      <XCircle className="w-4 h-4" /> 0 pts
+                      <XCircle className="w-4 h-4" />{' '}
+                      {unanswered ? 'Unanswered · 0 pts' : '0 pts'}
                     </span>
                   )}
                 </div>
@@ -229,7 +405,7 @@ export const TakeQuizPage: React.FC = () => {
   }
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
       <div className="flex items-center justify-between gap-4">
         <Link
           to={`/courses/${quiz.courseId}/lessons/${quiz.videoId}`}
@@ -239,15 +415,59 @@ export const TakeQuizPage: React.FC = () => {
           Back to Lesson
         </Link>
         <span className="text-xs font-semibold text-slate-500">
-          Single attempt · {quiz.pointsPerQuestion} pts per correct answer
+          Single attempt · {secPerQuestion}s/question · {quiz.pointsPerQuestion} pts each
         </span>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-1">
-        <h1 className="font-display text-2xl font-extrabold text-slate-900">{quiz.title}</h1>
-        <p className="text-sm text-slate-600">
-          Answer all {quiz.questions.length} questions below and submit. Your points count immediately toward the Quarter &amp; Financial Year leaderboard.
-        </p>
+      {/* Sticky Countdown Timer Bar */}
+      <div
+        className={`sticky top-2 z-20 rounded-2xl border p-4 shadow-sm transition-colors ${
+          isCriticalTime
+            ? 'bg-rose-50 border-rose-300'
+            : isLowTime
+              ? 'bg-amber-50 border-amber-300'
+              : 'bg-white border-slate-200'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h1 className="font-display text-lg sm:text-xl font-extrabold text-slate-900">
+              {quiz.title}
+            </h1>
+            <p className="text-xs text-slate-600">
+              Answered <strong className="tabular-nums">{answeredCount}</strong> of{' '}
+              <strong className="tabular-nums">{quiz.questions.length}</strong> · Auto-submits when time ends or all questions are answered
+            </p>
+          </div>
+
+          <div
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border font-mono text-base sm:text-lg font-extrabold tabular-nums shrink-0 ${
+              isCriticalTime
+                ? 'bg-rose-600 border-rose-700 text-white animate-pulse'
+                : isLowTime
+                  ? 'bg-amber-100 border-amber-300 text-amber-900'
+                  : 'bg-[#2e3890]/8 border-[#2e3890]/20 text-[#2e3890]'
+            }`}
+            aria-live="polite"
+            aria-label={`Time remaining ${formatCountdown(remainingSeconds)}`}
+          >
+            <Clock className="w-4 h-4 sm:w-5 sm:h-5" />
+            <span>{formatCountdown(remainingSeconds)}</span>
+          </div>
+        </div>
+
+        <div className="mt-3 h-2 w-full rounded-full bg-slate-200/80 overflow-hidden">
+          <div
+            className={`h-full transition-all duration-300 ${
+              isCriticalTime
+                ? 'bg-rose-600'
+                : isLowTime
+                  ? 'bg-amber-500'
+                  : 'bg-[#2e3890]'
+            }`}
+            style={{ width: `${timePct}%` }}
+          />
+        </div>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-5">
@@ -263,11 +483,9 @@ export const TakeQuizPage: React.FC = () => {
                   <button
                     key={oi}
                     type="button"
-                    onClick={() => {
-                      playTap();
-                      setChoices((prev) => ({ ...prev, [idx]: oi }));
-                    }}
-                    className={`text-left px-4 py-3 rounded-xl border text-sm transition-colors flex items-center gap-3 cursor-pointer ${
+                    disabled={submitting || remainingSeconds <= 0}
+                    onClick={() => handleSelectOption(idx, oi)}
+                    className={`text-left px-4 py-3 rounded-xl border text-sm transition-colors flex items-center gap-3 cursor-pointer disabled:opacity-70 ${
                       selected
                         ? 'border-[#2e3890] bg-[#2e3890]/8 text-[#2e3890] font-semibold'
                         : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
@@ -298,7 +516,7 @@ export const TakeQuizPage: React.FC = () => {
 
         <div className="flex items-center justify-between gap-4 bg-white border border-slate-200 rounded-2xl p-5">
           <div className="text-sm text-slate-600 tabular-nums">
-            Answered <strong>{Object.keys(choices).length}</strong> of{' '}
+            Answered <strong>{answeredCount}</strong> of{' '}
             <strong>{quiz.questions.length}</strong> questions
           </div>
           <button

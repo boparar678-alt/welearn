@@ -129,6 +129,7 @@ export const AdminPage: React.FC = () => {
   const [vqTitle, setVqTitle] = useState('');
   const [vqPoints, setVqPoints] = useState(100);
   const [vqPassPct, setVqPassPct] = useState(60);
+  const [vqSecondsPerQ, setVqSecondsPerQ] = useState(30);
   const [vqPublished, setVqPublished] = useState(true);
   const [vqQuestions, setVqQuestions] = useState<QuizQuestion[]>([BLANK_QUESTION()]);
 
@@ -289,6 +290,7 @@ export const AdminPage: React.FC = () => {
         title: vqTitle.trim() || `${targetVideo.title} — Quiz`,
         pointsPerQuestion: vqPoints,
         passPercent: vqPassPct,
+        secondsPerQuestion: vqSecondsPerQ,
         published: vqPublished,
         questions: qs,
       });
@@ -323,6 +325,7 @@ export const AdminPage: React.FC = () => {
         title: 'Pre-Analytical Standards Check',
         pointsPerQuestion: 100,
         passPercent: 60,
+        secondsPerQuestion: 30,
         published: true,
         questions: [
           {
@@ -845,10 +848,12 @@ export const AdminPage: React.FC = () => {
                                         setVqTitle(linkedQ.title);
                                         setVqPoints(linkedQ.pointsPerQuestion);
                                         setVqPassPct(linkedQ.passPercent);
+                                        setVqSecondsPerQ(linkedQ.secondsPerQuestion || 30);
                                         setVqPublished(linkedQ.published);
                                         setVqQuestions(linkedQ.questions);
                                       } else {
                                         setVqTitle(`${v.title} — Quiz`);
+                                        setVqSecondsPerQ(30);
                                         setVqQuestions([BLANK_QUESTION()]);
                                       }
                                     }}
@@ -894,7 +899,7 @@ export const AdminPage: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-4">
               <label className="block space-y-1 sm:col-span-2">
                 <span className="text-xs font-semibold text-slate-700">Target Video Lesson</span>
                 <select
@@ -932,6 +937,17 @@ export const AdminPage: React.FC = () => {
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
                 />
               </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-700">Sec / Question</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={vqSecondsPerQ}
+                  onChange={(e) => setVqSecondsPerQ(Math.max(5, Math.min(300, Number(e.target.value) || 30)))}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </label>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
@@ -945,14 +961,21 @@ export const AdminPage: React.FC = () => {
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
                 />
               </label>
-              <label className="flex items-center gap-2 text-sm font-medium text-slate-700 pt-5">
-                <input
-                  type="checkbox"
-                  checked={vqPublished}
-                  onChange={(e) => setVqPublished(e.target.checked)}
-                />
-                Published
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-4 sm:pt-5">
+                <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={vqPublished}
+                    onChange={(e) => setVqPublished(e.target.checked)}
+                  />
+                  Published
+                </label>
+                <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                  Total Timer: {Math.floor((vqQuestions.length * vqSecondsPerQ) / 60)}m{' '}
+                  {String((vqQuestions.length * vqSecondsPerQ) % 60).padStart(2, '0')}s (
+                  {vqQuestions.length} Q × {vqSecondsPerQ}s)
+                </span>
+              </div>
             </div>
 
             <QuestionEditorList questions={vqQuestions} onChange={setVqQuestions} showLiveFields={false} />

@@ -360,7 +360,17 @@ export const QuizTabPage: React.FC = () => {
                           {q.title}
                         </h3>
                         <p className="text-xs text-slate-600 tabular-nums">
-                          {q.questions.length} questions · {q.pointsPerQuestion} pts/question · Pass {q.passPercent}%
+                          {q.questions.length} questions ·{' '}
+                          {(() => {
+                            const sec =
+                              (q.secondsPerQuestion && q.secondsPerQuestion > 0
+                                ? q.secondsPerQuestion
+                                : 30) * q.questions.length;
+                            const m = Math.floor(sec / 60);
+                            const s = sec % 60;
+                            return `${m}m ${String(s).padStart(2, '0')}s timer`;
+                          })()}{' '}
+                          · {q.pointsPerQuestion} pts/question · Pass {q.passPercent}%
                         </p>
                       </div>
 
