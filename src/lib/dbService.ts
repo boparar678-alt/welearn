@@ -554,6 +554,17 @@ export async function updateUserRoleAndStatus(
   notifyLocalCollections(['publicProfiles', 'users']);
 }
 
+export async function updateUserProfileByAdmin(
+  targetUid: string,
+  updates: { displayName: string; department: string; avatar: string }
+) {
+  await apiFetch(`/api/admin/users/${encodeURIComponent(targetUid)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  });
+  notifyLocalCollections(['publicProfiles', 'users']);
+}
+
 export async function resetUserPasswordByAdmin(targetUid: string, newPassword: string) {
   await apiFetch(`/api/admin/users/${encodeURIComponent(targetUid)}/reset-password`, {
     method: 'POST',

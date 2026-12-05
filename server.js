@@ -1289,7 +1289,7 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-app.patch('/api/auth/profile', requireAuth, async (req, res) => {
+app.patch('/api/auth/profile', requireAdmin, async (req, res) => {
   try {
     const b = req.body || {};
     const cleanName = String(b.displayName || '').trim().slice(0, 80);
@@ -1300,14 +1300,15 @@ app.patch('/api/auth/profile', requireAuth, async (req, res) => {
     if (b.department !== undefined) user.department = String(b.department || '').trim().slice(0, 80);
     user.updatedAt = Date.now();
     await persistRecord('users', user.uid, user);
-    emitDbChanged(['publicProfiles']);
+    saveAppDbFileNow();
+    emitDbChanged(['publicProfiles', 'users']);
     res.json({ user: sanitizeUser(user) });
   } catch (e) {
     res.status(500).json({ error: e.message || 'Could not update profile.' });
   }
 });
 
-app.post('/api/auth/change-password', requireAuth, async (req, res) => {
+app.post('/api/auth/change-password', requireAdmin, async (req, res) => {
   try {
     const b = req.body || {};
     const currentPassword = String(b.currentPassword || '');
@@ -2189,10 +2190,23 @@ app.patch('/api/admin/users/:uid', requireAdmin, async (req, res) => {
   try {
     const target = appDb.users[req.params.uid];
     if (!target) return res.status(404).json({ error: 'User not found.' });
-    if (target.uid === req.user.uid || isSoleAdminEmail(target.email)) {
+    const b = req.body || {};
+    const isTargetSoleAdmin = target.uid === req.user.uid || isSoleAdminEmail(target.email);
+
+    if ((b.role !== undefined || b.disabled !== undefined) && isTargetSoleAdmin) {
       return res.status(400).json({ error: 'The sole administrator account role and status cannot be modified.' });
     }
-    const b = req.body || {};
+    if (b.displayName !== undefined) {
+      const cleanName = String(b.displayName || '').trim().slice(0, 80);
+      if (!cleanName) return res.status(400).json({ error: 'Display name cannot be empty.' });
+      target.displayName = cleanName;
+    }
+    if (b.department !== undefined) {
+      target.department = String(b.department || '').trim().slice(0, 80);
+    }
+    if (b.avatar !== undefined) {
+      target.avatar = cleanAvatar(b.avatar);
+    }
     if (b.role !== undefined) {
       if (!['employee', 'host'].includes(b.role)) {
         return res.status(400).json({ error: `Only ${SOLE_ADMIN_EMAIL} can hold the admin role.` });

@@ -3,11 +3,13 @@ import { useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import {
   BookOpen,
+  Copy,
   Download,
   Eye,
   EyeOff,
   FileSpreadsheet,
   KeyRound,
+  Pencil,
   Radio,
   RotateCcw,
   Sparkles,
@@ -38,12 +40,15 @@ import {
   subscribeVideoQuizzes,
   subscribeVideos,
   updateCourse,
+  updateUserProfileByAdmin,
   updateUserRoleAndStatus,
   updateVideo,
 } from '../lib/dbService';
 import { parseFile } from '../lib/parseQuestions';
 import { canonicalPlayerKey, preferredDisplayName } from '../lib/playerIdentity';
+import { copyText } from '../lib/sfx';
 import {
+  AVATAR_OPTIONS,
   isSoleAdminEmail,
   SOLE_ADMIN_EMAIL,
   type Course,
@@ -55,6 +60,13 @@ import {
   type UserRole,
   type VideoQuiz,
 } from '../lib/types';
+
+function generateTempPassword(length = 10): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint32Array(length);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => chars[b % chars.length]).join('');
+}
 
 type AdminTab = 'live' | 'courses' | 'results' | 'users';
 
@@ -139,6 +151,16 @@ export const AdminPage: React.FC = () => {
   const [confirmDeleteCourseId, setConfirmDeleteCourseId] = useState<string | null>(null);
   const [resetPwdUid, setResetPwdUid] = useState<string | null>(null);
   const [resetPwdValue, setResetPwdValue] = useState('');
+  const [lastIssuedPwd, setLastIssuedPwd] = useState<{
+    uid: string;
+    name: string;
+    email?: string;
+    password: string;
+  } | null>(null);
+  const [editUserUid, setEditUserUid] = useState<string | null>(null);
+  const [editUserName, setEditUserName] = useState('');
+  const [editUserDept, setEditUserDept] = useState('');
+  const [editUserAvatar, setEditUserAvatar] = useState(AVATAR_OPTIONS[0]);
 
   useEffect(() => {
     if (!videoCourseId && courses.length > 0) setVideoCourseId(courses[0].id);
@@ -1104,6 +1126,124 @@ export const AdminPage: React.FC = () => {
       {/* ---------------- TAB 4: USERS & ROLES ---------------- */}
       {tab === 'users' && isAdmin && (
         <div className="space-y-6">
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl px-5 py-4 text-xs sm:text-sm text-slate-600">
+            Employee &amp; host profile edits and password changes are locked to <strong className="text-slate-900">Admin only</strong>. Existing passwords are one-way encrypted for account safety and cannot be revealed—use <strong className="text-slate-900">Reset Password</strong> or <strong className="text-slate-900">Generate</strong> below to assign and view a new temporary password for any user.
+          </div>
+
+          {lastIssuedPwd && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-sm text-emerald-950">
+                New temporary password for <strong>{lastIssuedPwd.name}</strong>
+                {lastIssuedPwd.email ? ` (${lastIssuedPwd.email})` : ''}:{' '}
+                <code className="ml-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 font-mono font-bold text-emerald-900 select-all">
+                  {lastIssuedPwd.password}
+                </code>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyText(lastIssuedPwd.password).then(() =>
+                      notify(`Copied temporary password for ${lastIssuedPwd.name}.`)
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Password
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLastIssuedPwd(null)}
+                  className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {editUserUid && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void updateUserProfileByAdmin(editUserUid, {
+                  displayName: editUserName,
+                  department: editUserDept,
+                  avatar: editUserAvatar,
+                })
+                  .then(() => {
+                    notify(`Updated profile for ${editUserName}.`);
+                    setEditUserUid(null);
+                  })
+                  .catch(fail);
+              }}
+              className="bg-white border border-[#2e3890]/30 rounded-2xl p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  Edit User Profile (Admin Only)
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setEditUserUid(null)}
+                  className="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-700">Display Name</span>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={editUserName}
+                    onChange={(e) => setEditUserName(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-700">Department</span>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={editUserDept}
+                    onChange={(e) => setEditUserDept(e.target.value)}
+                    placeholder="e.g. Pathology, Sales"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </label>
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-slate-700">Avatar</div>
+                <div className="grid grid-cols-8 gap-2 max-w-md">
+                  {AVATAR_OPTIONS.map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      onClick={() => setEditUserAvatar(a)}
+                      className={`h-9 rounded-lg text-lg flex items-center justify-center border cursor-pointer ${
+                        editUserAvatar === a
+                          ? 'border-[#2e3890] bg-[#2e3890]/10'
+                          : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                      }`}
+                    >
+                      {a}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#2e3890] hover:bg-[#232b73] text-white text-xs font-semibold cursor-pointer"
+              >
+                Save User Profile
+              </button>
+            </form>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
@@ -1114,7 +1254,7 @@ export const AdminPage: React.FC = () => {
                     <th className="py-3 px-4">Role</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4">Hide on Leaderboard</th>
-                    <th className="py-3 px-4 text-right">Password</th>
+                    <th className="py-3 px-4 text-right">Profile &amp; Password</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1228,21 +1368,35 @@ export const AdminPage: React.FC = () => {
                         </td>
                         <td className="py-3 px-4 text-right">
                           {resetPwdUid === u.uid ? (
-                            <div className="inline-flex items-center gap-1.5">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                               <input
-                                type="password"
+                                type="text"
                                 minLength={6}
                                 maxLength={128}
                                 value={resetPwdValue}
                                 onChange={(e) => setResetPwdValue(e.target.value)}
-                                placeholder="Temp password"
-                                className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 text-xs"
+                                placeholder="New password"
+                                className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-mono"
                               />
                               <button
                                 type="button"
+                                onClick={() => setResetPwdValue(generateTempPassword())}
+                                className="px-2 py-1 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+                              >
+                                Generate
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => {
-                                  void resetUserPasswordByAdmin(u.uid, resetPwdValue)
+                                  const issued = resetPwdValue.trim();
+                                  void resetUserPasswordByAdmin(u.uid, issued)
                                     .then(() => {
+                                      setLastIssuedPwd({
+                                        uid: u.uid,
+                                        name: u.displayName,
+                                        email: emailMap[u.uid],
+                                        password: issued,
+                                      });
                                       setResetPwdUid(null);
                                       setResetPwdValue('');
                                       notify(`Password reset for ${u.displayName}.`);
@@ -1265,16 +1419,30 @@ export const AdminPage: React.FC = () => {
                               </button>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetPwdUid(u.uid);
-                                setResetPwdValue('');
-                              }}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#2e3890] hover:underline cursor-pointer"
-                            >
-                              <KeyRound className="w-3.5 h-3.5" /> Reset Password
-                            </button>
+                            <div className="inline-flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditUserUid(u.uid);
+                                  setEditUserName(u.displayName);
+                                  setEditUserDept(u.department || '');
+                                  setEditUserAvatar(u.avatar || AVATAR_OPTIONS[0]);
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-[#2e3890] hover:underline cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" /> Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetPwdUid(u.uid);
+                                  setResetPwdValue(generateTempPassword());
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-[#2e3890] hover:underline cursor-pointer"
+                              >
+                                <KeyRound className="w-3.5 h-3.5" /> Reset Password
+                              </button>
+                            </div>
                           )}
                         </td>
                       </tr>
