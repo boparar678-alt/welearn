@@ -99,9 +99,9 @@ export function useExamGuard({
   }, []);
 
   const recordViolation = useCallback(
-    (reason: 'focus' | 'screenshot') => {
+    (reason: 'focus' | 'screenshot', bypassGrace = false) => {
       const now = Date.now();
-      if (reason === 'focus' && now < ignoreBlurUntilRef.current) return;
+      if (!bypassGrace && reason === 'focus' && now < ignoreBlurUntilRef.current) return;
       if (now - lastViolationAtRef.current < 700) {
         setShieldReason(reason);
         return;
@@ -186,7 +186,7 @@ export function useExamGuard({
     const handleVisibilityChange = () => {
       if (document.hidden) {
         hadFocus = false;
-        recordViolation('focus');
+        recordViolation('focus', true);
       }
     };
 
@@ -294,13 +294,24 @@ export function useExamGuard({
     };
   }, [active, recordViolation]);
 
-  // Repeat alarm sound periodically while violation warning shield is open
+  // Repeat alarm sound while full-screen warning overlay is visible and fire immediately upon returning focus
   useEffect(() => {
     if (!active || !shieldReason) return;
+    const onReturnAlarm = () => {
+      if (!document.hidden) {
+        playViolationAlarm();
+      }
+    };
+    window.addEventListener('focus', onReturnAlarm);
+    document.addEventListener('visibilitychange', onReturnAlarm);
     const tid = window.setInterval(() => {
       playViolationAlarm();
     }, 2200);
-    return () => window.clearInterval(tid);
+    return () => {
+      window.clearInterval(tid);
+      window.removeEventListener('focus', onReturnAlarm);
+      document.removeEventListener('visibilitychange', onReturnAlarm);
+    };
   }, [active, shieldReason]);
 
   const resumeExam = useCallback(async () => {
@@ -361,22 +372,27 @@ export const ExamShieldOverlay: React.FC<ExamShieldOverlayProps> = ({
       ? 'Screenshots & Printing Blocked'
       : reason === 'fullscreen'
         ? 'Fullscreen Mode Required'
-        : 'Quiz Screen Locked — Focus Lost';
+        : 'Return to the Quiz Immediately';
 
   const description =
     reason === 'screenshot'
-      ? 'Screenshot, screen-capture, and print shortcuts are disabled during an active quiz.'
+      ? 'Screenshot, screen-capture, and print shortcuts are disabled. Return to the quiz and keep this screen active.'
       : reason === 'fullscreen'
-        ? 'Please stay in fullscreen mode until you finish the quiz.'
-        : 'Do not minimize the browser, switch tabs, or leave this window during the quiz.';
+        ? 'You exited fullscreen mode. Re-enter fullscreen to return to the quiz.'
+        : 'You left the quiz window, switched tabs, or minimized the screen. Return to the quiz right now — leaving the quiz screen is not allowed.';
 
   return (
     <div
-      role="dialog"
+      role="alertdialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-[9990] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4"
     >
-      <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-2xl">
+      <div className="max-w-md w-full bg-white border-2 border-rose-500 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-2xl">
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-600 text-white text-[11px] font-extrabold uppercase tracking-wider animate-pulse">
+          <AlertTriangle className="w-3.5 h-3.5" />
+          Quiz Warning · Alarm Active
+        </div>
+
         <div className="w-14 h-14 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center mx-auto">
           {reason === 'fullscreen' ? (
             <Maximize2 className="w-7 h-7" />
@@ -386,8 +402,8 @@ export const ExamShieldOverlay: React.FC<ExamShieldOverlayProps> = ({
         </div>
 
         <div className="space-y-2">
-          <h2 className="font-display text-xl font-extrabold text-slate-900">{title}</h2>
-          <p className="text-sm text-slate-600 leading-relaxed">{description}</p>
+          <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900">{title}</h2>
+          <p className="text-sm text-slate-700 leading-relaxed">{description}</p>
         </div>
 
         {violations > 0 && (
@@ -405,7 +421,7 @@ export const ExamShieldOverlay: React.FC<ExamShieldOverlayProps> = ({
           onClick={onResume}
           className="w-full py-3 rounded-xl bg-[#2e3890] hover:bg-[#232b73] text-white text-sm font-semibold transition-colors cursor-pointer"
         >
-          {reason === 'fullscreen' ? 'Re-enter Fullscreen & Resume' : 'Return to Quiz'}
+          {reason === 'fullscreen' ? 'Re-enter Fullscreen & Return to Quiz' : 'Return to Quiz'}
         </button>
       </div>
     </div>
