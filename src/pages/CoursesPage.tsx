@@ -25,7 +25,15 @@ export const CoursesPage: React.FC = () => {
     if (!user) return;
     const unsubs = [
       subscribeCourses((data) => {
-        setCourses(data);
+        const toMs = (v: unknown): number => {
+          if (typeof v === 'number' && Number.isFinite(v)) return v;
+          if (typeof v === 'string') return Number(v) || Date.parse(v) || 0;
+          return 0;
+        };
+        const sorted = [...data].sort(
+          (a, b) => toMs(b.createdAt) - toMs(a.createdAt) || (a.orderIndex ?? 0) - (b.orderIndex ?? 0)
+        );
+        setCourses(sorted);
         setLoading(false);
       }, true),
       subscribeVideos(setVideos, true),

@@ -1337,7 +1337,11 @@ app.get('/api/data/courses', requireAuth, (req, res) => {
   const includeAll = req.query.all === '1' && (req.user.role === 'host' || req.user.role === 'admin');
   const list = Object.values(appDb.courses)
     .filter((c) => includeAll || c.published)
-    .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0));
+    .sort(
+      (a, b) =>
+        (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0) ||
+        (a.orderIndex ?? 0) - (b.orderIndex ?? 0)
+    );
   res.json({ items: list });
 });
 
