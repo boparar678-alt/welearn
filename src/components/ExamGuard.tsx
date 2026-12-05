@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Maximize2, ShieldAlert } from 'lucide-react';
+import { playViolationAlarm } from '../lib/sfx';
 
 export type ExamShieldReason = 'focus' | 'screenshot' | 'fullscreen' | null;
 
@@ -85,7 +86,7 @@ export function useExamGuard({
 
   const enterFullscreen = useCallback(async () => {
     if (!supportsFullscreenApi()) return;
-    ignoreBlurUntilRef.current = Date.now() + 900;
+    ignoreBlurUntilRef.current = Date.now() + 400;
     try {
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
@@ -100,7 +101,7 @@ export function useExamGuard({
   const recordViolation = useCallback(
     (reason: 'focus' | 'screenshot') => {
       const now = Date.now();
-      if (now < ignoreBlurUntilRef.current) return;
+      if (reason === 'focus' && now < ignoreBlurUntilRef.current) return;
       if (now - lastViolationAtRef.current < 700) {
         setShieldReason(reason);
         return;
@@ -110,6 +111,7 @@ export function useExamGuard({
       violationsRef.current = next;
       setViolations(next);
       setShieldReason(reason);
+      playViolationAlarm();
 
       if (
         typeof maxViolations === 'number' &&
@@ -153,12 +155,13 @@ export function useExamGuard({
       } catch {
         // ignore history errors
       }
-      setNavWarning('Going back is disabled until you complete the quiz.');
+      playViolationAlarm();
+      setNavWarning('Warning: Going back is disabled until you complete the quiz!');
       window.setTimeout(() => {
         setNavWarning((cur) =>
-          cur === 'Going back is disabled until you complete the quiz.' ? null : cur
+          cur === 'Warning: Going back is disabled until you complete the quiz!' ? null : cur
         );
-      }, 3500);
+      }, 4500);
     };
 
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -178,36 +181,73 @@ export function useExamGuard({
   useEffect(() => {
     if (!active) return;
 
+    let hadFocus = typeof document !== 'undefined' ? document.hasFocus() : true;
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
+        hadFocus = false;
         recordViolation('focus');
       }
     };
 
     const handleWindowBlur = () => {
+      hadFocus = false;
       recordViolation('focus');
     };
+
+    const handleWindowFocus = () => {
+      hadFocus = true;
+    };
+
+    const focusPollId = window.setInterval(() => {
+      if (Date.now() < ignoreBlurUntilRef.current) return;
+      const focused = document.hasFocus();
+      if (focused) {
+        hadFocus = true;
+      } else if (hadFocus) {
+        hadFocus = false;
+        recordViolation('focus');
+      }
+    }, 250);
 
     const handleFullscreenChange = () => {
       if (document.fullscreenElement) {
         fullscreenEnteredRef.current = true;
         setShieldReason((prev) => (prev === 'fullscreen' ? null : prev));
       } else if (fullscreenEnteredRef.current) {
+        playViolationAlarm();
         setShieldReason((prev) => prev ?? 'fullscreen');
       }
     };
 
     const isBlockedShortcut = (e: KeyboardEvent): 'screenshot' | 'blocked' | null => {
       const k = (e.key || '').toLowerCase();
-      if (e.key === 'PrintScreen' || e.code === 'PrintScreen') return 'screenshot';
-      if (e.metaKey && e.shiftKey && ['3', '4', '5'].includes(k)) return 'screenshot';
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && k === 's') return 'screenshot';
-      if ((e.ctrlKey || e.metaKey) && k === 'p') return 'screenshot';
-      if (e.key === 'F12') return 'blocked';
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && ['i', 'j', 'c'].includes(k)) {
+      const c = e.code || '';
+      if (e.key === 'PrintScreen' || c === 'PrintScreen' || e.keyCode === 44) return 'screenshot';
+      if (
+        e.metaKey &&
+        e.shiftKey &&
+        (['3', '4', '5', '#', '$', '%', 's'].includes(k) ||
+          ['Digit3', 'Digit4', 'Digit5', 'KeyS'].includes(c))
+      ) {
+        return 'screenshot';
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (k === 's' || c === 'KeyS')) {
+        return 'screenshot';
+      }
+      if ((e.ctrlKey || e.metaKey) && (k === 'p' || c === 'KeyP')) return 'screenshot';
+      if (e.key === 'F12' || c === 'F12') return 'blocked';
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        (['i', 'j', 'c'].includes(k) || ['KeyI', 'KeyJ', 'KeyC'].includes(c))
+      ) {
         return 'blocked';
       }
-      if ((e.ctrlKey || e.metaKey) && ['c', 'x', 'u', 's'].includes(k)) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (['c', 'x', 'u', 's'].includes(k) || ['KeyC', 'KeyX', 'KeyU', 'KeyS'].includes(c))
+      ) {
         return 'blocked';
       }
       return null;
@@ -232,6 +272,7 @@ export function useExamGuard({
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     window.addEventListener('keydown', handleKey, true);
     window.addEventListener('keyup', handleKey, true);
@@ -240,8 +281,10 @@ export function useExamGuard({
     document.addEventListener('cut', blockClipboardOrContext, true);
 
     return () => {
+      window.clearInterval(focusPollId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       window.removeEventListener('keydown', handleKey, true);
       window.removeEventListener('keyup', handleKey, true);
@@ -251,8 +294,17 @@ export function useExamGuard({
     };
   }, [active, recordViolation]);
 
+  // Repeat alarm sound periodically while violation warning shield is open
+  useEffect(() => {
+    if (!active || !shieldReason) return;
+    const tid = window.setInterval(() => {
+      playViolationAlarm();
+    }, 2200);
+    return () => window.clearInterval(tid);
+  }, [active, shieldReason]);
+
   const resumeExam = useCallback(async () => {
-    ignoreBlurUntilRef.current = Date.now() + 900;
+    ignoreBlurUntilRef.current = Date.now() + 400;
     setShieldReason(null);
     if (fullscreenEnteredRef.current && supportsFullscreenApi() && !document.fullscreenElement) {
       await enterFullscreen();

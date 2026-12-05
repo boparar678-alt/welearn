@@ -22,7 +22,14 @@ import {
   subscribeUserVideoProgress,
   subscribeVideoQuizzes,
 } from '../lib/dbService';
-import { launchCelebration, playCorrect, playFanfare, playTap, playWrong } from '../lib/sfx';
+import {
+  launchCelebration,
+  playCorrect,
+  playFanfare,
+  playTap,
+  playWrong,
+  unlockAudio,
+} from '../lib/sfx';
 import type { QuizAttempt, VideoProgress, VideoQuiz } from '../lib/types';
 
 const LETTERS = 'ABCDEF';
@@ -238,6 +245,7 @@ export const TakeQuizPage: React.FC = () => {
 
   function handleStartQuiz() {
     if (!sessionKey) return;
+    unlockAudio();
     const now = Date.now();
     try {
       localStorage.setItem(sessionKey, JSON.stringify({ startedAt: now, choices: {} }));
@@ -519,7 +527,7 @@ export const TakeQuizPage: React.FC = () => {
 
       <div
         className={`exam-protected relative max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5 ${
-          shieldReason ? 'blur-md pointer-events-none' : ''
+          shieldReason ? 'blur-xl opacity-0 pointer-events-none' : ''
         }`}
         onContextMenu={(e) => e.preventDefault()}
         onDragStart={(e) => e.preventDefault()}
@@ -537,7 +545,10 @@ export const TakeQuizPage: React.FC = () => {
         </div>
 
         {navWarning && (
-          <div className="px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold">
+          <div
+            role="alert"
+            className="px-4 py-3 rounded-xl bg-rose-600 border border-rose-700 text-white text-xs sm:text-sm font-bold shadow-sm animate-pulse"
+          >
             {navWarning}
           </div>
         )}

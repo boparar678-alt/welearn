@@ -127,6 +127,23 @@ export function playFanfare() {
   });
 }
 
+export function playViolationAlarm() {
+  if (typeof window === 'undefined') return;
+  const c = ensureAudioContext();
+  if (!c) return;
+  const fire = () => {
+    tone(c, 960, 0.0, 0.18, 'sawtooth', 0.24);
+    tone(c, 640, 0.19, 0.18, 'sawtooth', 0.24);
+    tone(c, 960, 0.38, 0.18, 'sawtooth', 0.25);
+    tone(c, 640, 0.57, 0.22, 'sawtooth', 0.24);
+  };
+  if (c.state === 'suspended') {
+    c.resume().then(fire).catch(() => {});
+    return;
+  }
+  fire();
+}
+
 export function isSfxMuted(): boolean {
   return muted;
 }
