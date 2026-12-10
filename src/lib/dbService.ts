@@ -8,6 +8,7 @@ import type {
   LiveQuiz,
   LiveQuizRun,
   LiveStanding,
+  NotificationsFeed,
   PublicProfile,
   QuizAttempt,
   QuizQuestion,
@@ -652,4 +653,49 @@ export async function importServerBackup(backupJson: Record<string, unknown>) {
     'scoreEntries',
     'leaderboardHidden',
   ]);
+}
+
+export function subscribeNotifications(onData: (feed: NotificationsFeed) => void): Unsubscribe {
+  let active = true;
+  const load = () => {
+    void apiFetch<NotificationsFeed>('/api/data/notifications')
+      .then((res) => {
+        if (active) {
+          onData({
+            items: res.items || [],
+            lastReadAt: Number(res.lastReadAt) || 0,
+            unreadCount: Number(res.unreadCount) || 0,
+          });
+        }
+      })
+      .catch(() => {});
+  };
+  const unsub = subscribeCollection(['notifications'], load);
+  return () => {
+    active = false;
+    unsub();
+  };
+}
+
+export async function markNotificationsRead(params: { markAll?: boolean; dismissId?: string }) {
+  await apiFetch('/api/data/notifications/read', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  notifyLocalCollections(['notifications']);
+}
+
+export async function sendAdminReminder(params?: {
+  targetUid?: string;
+  customMessage?: string;
+}): Promise<{ sentCount: number; message?: string }> {
+  const res = await apiFetch<{ ok: boolean; sentCount: number; message?: string }>(
+    '/api/admin/reminders',
+    {
+      method: 'POST',
+      body: JSON.stringify(params || {}),
+    }
+  );
+  notifyLocalCollections(['notifications']);
+  return { sentCount: res.sentCount || 0, message: res.message };
 }

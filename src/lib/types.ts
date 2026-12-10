@@ -216,6 +216,24 @@ export interface AdminPendingSummary {
   items: UserPendingSummaryItem[];
 }
 
+export interface AppNotification {
+  id: string;
+  type: 'new_course' | 'admin_reminder';
+  title: string;
+  message: string;
+  courseId?: string;
+  link: string;
+  createdByName: string;
+  createdAt: number;
+  unread: boolean;
+}
+
+export interface NotificationsFeed {
+  items: AppNotification[];
+  lastReadAt: number;
+  unreadCount: number;
+}
+
 export const AVATAR_OPTIONS = [
   '🦊', '🐼', '🦁', '🐯', '🐸', '🦉', '🦄', '🐙',
   '🐝', '🦋', '🚀', '⚡', '🎯', '🌟', '🔥', '🧠',

@@ -305,6 +305,8 @@ function emptyAppDb() {
     liveQuizRuns: {},
     scoreEntries: {},
     leaderboardHidden: {},
+    notifications: {},
+    notificationStates: {},
   };
 }
 
@@ -1346,6 +1348,42 @@ app.get('/api/data/courses', requireAuth, (req, res) => {
   res.json({ items: list });
 });
 
+async function createAppNotification({
+  type,
+  title,
+  message,
+  courseId = '',
+  targetUid = '',
+  link = '/courses',
+  createdBy = '',
+  createdByName = 'Admin',
+}) {
+  const id = makeDbId('notif');
+  const now = Date.now();
+  const record = {
+    id,
+    type: type === 'admin_reminder' ? 'admin_reminder' : 'new_course',
+    title: String(title || 'Notification').trim().slice(0, 140),
+    message: String(message || '').trim().slice(0, 400),
+    courseId: String(courseId || '').slice(0, 128),
+    targetUid: String(targetUid || '').slice(0, 128),
+    link: String(link || '/courses').slice(0, 200),
+    createdBy: String(createdBy || '').slice(0, 128),
+    createdByName: String(createdByName || 'Admin').trim().slice(0, 80),
+    createdAt: now,
+  };
+  await persistRecord('notifications', id, record);
+
+  const all = Object.values(appDb.notifications || {}).sort(
+    (a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)
+  );
+  if (all.length > 100) {
+    const stale = all.slice(100);
+    await Promise.all(stale.map((item) => removeRecord('notifications', item.id)));
+  }
+  return record;
+}
+
 app.post('/api/data/courses', requireAdmin, async (req, res) => {
   try {
     const b = req.body || {};
@@ -1365,7 +1403,22 @@ app.post('/api/data/courses', requireAdmin, async (req, res) => {
       updatedAt: now,
     };
     await persistRecord('courses', id, record);
-    emitDbChanged(['courses']);
+    if (record.published) {
+      await createAppNotification({
+        type: 'new_course',
+        title: 'New Course Published',
+        message: `"${record.title}" is now available. Watch the video and complete the quiz!`,
+        courseId: record.id,
+        targetUid: '',
+        link: '/courses',
+        createdBy: req.user.uid,
+        createdByName: req.user.displayName,
+      });
+      saveAppDbFileNow();
+      emitDbChanged(['courses', 'notifications']);
+    } else {
+      emitDbChanged(['courses']);
+    }
     res.json({ id, item: record });
   } catch (e) {
     res.status(500).json({ error: e.message || 'Failed to create course.' });
@@ -1376,6 +1429,7 @@ app.put('/api/data/courses/:id', requireAdmin, async (req, res) => {
   try {
     const course = appDb.courses[req.params.id];
     if (!course) return res.status(404).json({ error: 'Course not found.' });
+    const wasPublished = Boolean(course.published);
     const b = req.body || {};
     const title = String(b.title || '').trim().slice(0, 150);
     if (!title) return res.status(400).json({ error: 'Course title is required.' });
@@ -1386,7 +1440,22 @@ app.put('/api/data/courses/:id', requireAdmin, async (req, res) => {
     course.orderIndex = clampInt(b.orderIndex, 0, 10000, course.orderIndex);
     course.updatedAt = Date.now();
     await persistRecord('courses', course.id, course);
-    emitDbChanged(['courses']);
+    if (!wasPublished && course.published) {
+      await createAppNotification({
+        type: 'new_course',
+        title: 'New Course Published',
+        message: `"${course.title}" is now available. Watch the video and complete the quiz!`,
+        courseId: course.id,
+        targetUid: '',
+        link: '/courses',
+        createdBy: req.user.uid,
+        createdByName: req.user.displayName,
+      });
+      saveAppDbFileNow();
+      emitDbChanged(['courses', 'notifications']);
+    } else {
+      emitDbChanged(['courses']);
+    }
     res.json({ item: course });
   } catch (e) {
     res.status(500).json({ error: e.message || 'Failed to update course.' });
@@ -1411,15 +1480,19 @@ app.delete('/api/data/courses/:id', requireAdmin, async (req, res) => {
     const childProgressIds = Object.values(appDb.videoProgress)
       .filter((p) => p.courseId === courseId || childVideoIds.has(p.videoId))
       .map((p) => p.id);
+    const childNotificationIds = Object.values(appDb.notifications || {})
+      .filter((n) => n && n.courseId === courseId)
+      .map((n) => n.id);
 
     await Promise.all([
       removeRecord('courses', courseId),
       ...Array.from(childVideoIds).map((vid) => removeRecord('videos', vid)),
       ...Array.from(childQuizIds).map((qid) => removeRecord('videoQuizzes', qid)),
       ...childProgressIds.map((pid) => removeRecord('videoProgress', pid)),
+      ...childNotificationIds.map((nid) => removeRecord('notifications', nid)),
     ]);
     saveAppDbFileNow();
-    emitDbChanged(['courses', 'videos', 'videoQuizzes', 'videoProgress']);
+    emitDbChanged(['courses', 'videos', 'videoQuizzes', 'videoProgress', 'notifications']);
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: e.message || 'Failed to delete course.' });
@@ -2322,6 +2395,160 @@ app.get('/api/admin/pending-summary', requireAdmin, (req, res) => {
     categories,
     items,
   });
+});
+
+app.get('/api/data/notifications', requireAuth, (req, res) => {
+  const uid = req.user.uid;
+  const state = appDb.notificationStates[uid] || { uid, lastReadAt: 0, dismissedIds: [] };
+  const dismissedSet = new Set(Array.isArray(state.dismissedIds) ? state.dismissedIds : []);
+  const lastReadAt = Number(state.lastReadAt) || 0;
+
+  const items = Object.values(appDb.notifications || {})
+    .filter((n) => n && (!n.targetUid || n.targetUid === uid) && !dismissedSet.has(n.id))
+    .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
+    .slice(0, 40)
+    .map((n) => ({
+      id: n.id,
+      type: n.type,
+      title: n.title,
+      message: n.message,
+      courseId: n.courseId || '',
+      link: n.link || '/courses',
+      createdByName: n.createdByName || 'Admin',
+      createdAt: n.createdAt,
+      unread: (Number(n.createdAt) || 0) > lastReadAt,
+    }));
+
+  res.json({
+    items,
+    lastReadAt,
+    unreadCount: items.filter((n) => n.unread).length,
+  });
+});
+
+app.post('/api/data/notifications/read', requireAuth, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const b = req.body || {};
+    const prev = appDb.notificationStates[uid] || { uid, lastReadAt: 0, dismissedIds: [] };
+    const dismissedSet = new Set(Array.isArray(prev.dismissedIds) ? prev.dismissedIds : []);
+    let lastReadAt = Number(prev.lastReadAt) || 0;
+
+    if (b.markAll) {
+      lastReadAt = Math.max(lastReadAt, Date.now());
+    }
+    if (typeof b.dismissId === 'string' && b.dismissId.trim()) {
+      dismissedSet.add(b.dismissId.trim().slice(0, 128));
+    }
+    const nextState = {
+      uid,
+      lastReadAt,
+      dismissedIds: Array.from(dismissedSet).slice(-120),
+    };
+    await persistRecord('notificationStates', uid, nextState);
+    saveAppDbFileNow();
+    res.json({ ok: true, lastReadAt });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to update notification state.' });
+  }
+});
+
+app.post('/api/admin/reminders', requireAdmin, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const targetUid = typeof b.targetUid === 'string' ? b.targetUid.trim() : '';
+    const customMessage = String(b.customMessage || '').trim().slice(0, 300);
+
+    const publishedCourses = Object.values(appDb.courses).filter((c) => c && c.published);
+    const publishedCourseIds = new Set(publishedCourses.map((c) => c.id));
+    const publishedVideos = Object.values(appDb.videos).filter(
+      (v) => v && v.published && publishedCourseIds.has(v.courseId)
+    );
+    const videosByCourse = new Map();
+    const publishedVideoById = new Map();
+    for (const v of publishedVideos) {
+      publishedVideoById.set(v.id, v);
+      const list = videosByCourse.get(v.courseId) || [];
+      list.push(v);
+      videosByCourse.set(v.courseId, list);
+    }
+    const activeCourses = publishedCourses.filter(
+      (c) => (videosByCourse.get(c.id) || []).length > 0
+    );
+    const publishedQuizzes = Object.values(appDb.videoQuizzes).filter(
+      (q) => q && q.published && publishedVideoById.has(q.videoId)
+    );
+
+    const getUserPending = (uid) => {
+      let completedCourses = 0;
+      for (const c of activeCourses) {
+        const vids = videosByCourse.get(c.id) || [];
+        if (vids.every((v) => Boolean(appDb.videoProgress[`${uid}_${v.id}`]?.completed))) {
+          completedCourses += 1;
+        }
+      }
+      let completedQuizzes = 0;
+      for (const q of publishedQuizzes) {
+        if (appDb.quizAttempts[`${uid}_${q.id}`]) completedQuizzes += 1;
+      }
+      return {
+        pendingCourses: activeCourses.length - completedCourses,
+        pendingQuizzes: publishedQuizzes.length - completedQuizzes,
+      };
+    };
+
+    let recipients = [];
+    if (targetUid) {
+      const target = appDb.users[targetUid];
+      if (!target || target.disabled) {
+        return res.status(404).json({ error: 'Active target user not found.' });
+      }
+      recipients = [target];
+    } else {
+      recipients = Object.values(appDb.users).filter((u) => {
+        if (!u || u.disabled) return false;
+        if (isHiddenOnLeaderboard(u.displayName, u.uid)) return false;
+        const p = getUserPending(u.uid);
+        return p.pendingCourses > 0 || p.pendingQuizzes > 0;
+      });
+    }
+
+    if (recipients.length === 0) {
+      return res.json({
+        ok: true,
+        sentCount: 0,
+        message: 'All leaderboard-visible users have completed their video courses and quizzes.',
+      });
+    }
+
+    await Promise.all(
+      recipients.map((u) => {
+        const { pendingCourses, pendingQuizzes } = getUserPending(u.uid);
+        const courseWord = pendingCourses === 1 ? 'video course' : 'video courses';
+        const quizWord = pendingQuizzes === 1 ? 'quiz' : 'quizzes';
+        const summaryPart =
+          pendingCourses === 0 && pendingQuizzes === 0
+            ? 'Please check your WeLearn training portal for updates.'
+            : `You have ${pendingCourses} pending ${courseWord} and ${pendingQuizzes} pending ${quizWord}. Please complete them soon!`;
+        const fullMessage = customMessage ? `${summaryPart} Note: ${customMessage}` : summaryPart;
+        return createAppNotification({
+          type: 'admin_reminder',
+          title: 'Training Reminder from Admin',
+          message: fullMessage,
+          targetUid: u.uid,
+          link: pendingCourses > 0 ? '/courses' : '/quiz',
+          createdBy: req.user.uid,
+          createdByName: req.user.displayName,
+        });
+      })
+    );
+
+    saveAppDbFileNow();
+    emitDbChanged(['notifications']);
+    res.json({ ok: true, sentCount: recipients.length });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to push reminder.' });
+  }
 });
 
 app.get('/api/admin/users', requireAdmin, (req, res) => {

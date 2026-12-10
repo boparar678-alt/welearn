@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { NotificationBell } from './NotificationBell';
 import {
   subscribeCourses,
   subscribeLiveQuizzes,
@@ -162,7 +163,8 @@ export const Navbar: React.FC = () => {
           </div>
         )}
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+          {user && profile && !examLocked && <NotificationBell userUid={user.uid} />}
           {profile ? (
             examLocked ? (
               <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 whitespace-nowrap shrink-0">

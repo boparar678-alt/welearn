@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import {
+  Bell,
   BookOpen,
   Check,
   CheckCircle2,
@@ -21,6 +22,7 @@ import {
   Pencil,
   Radio,
   RotateCcw,
+  Send,
   Sparkles,
   Trash2,
   Upload,
@@ -41,6 +43,7 @@ import {
   importServerBackup,
   resetUserPasswordByAdmin,
   saveVideoQuiz,
+  sendAdminReminder,
   setLeaderboardHidden,
   subscribeAdminPendingSummary,
   subscribeCourses,
@@ -110,6 +113,10 @@ export const AdminPage: React.FC = () => {
     items: [],
   });
   const [copiedWaKey, setCopiedWaKey] = useState<string | null>(null);
+  const [showReminderBox, setShowReminderBox] = useState(false);
+  const [reminderNote, setReminderNote] = useState('');
+  const [sendingReminderUid, setSendingReminderUid] = useState<string | null>(null);
+  const [remindedUid, setRemindedUid] = useState<string | null>(null);
   const [emailMap, setEmailMap] = useState<Record<string, string>>({});
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -627,6 +634,41 @@ export const AdminPage: React.FC = () => {
       notify(`Copied WhatsApp reminder for ${item.displayName}.`);
     } else {
       fail(new Error('Could not copy to clipboard.'));
+    }
+  }
+
+  async function handlePushAllReminders(e: React.FormEvent) {
+    e.preventDefault();
+    if (sendingReminderUid) return;
+    setSendingReminderUid('ALL');
+    try {
+      const res = await sendAdminReminder({ customMessage: reminderNote.trim() });
+      setShowReminderBox(false);
+      setReminderNote('');
+      if (res.sentCount === 0) {
+        notify(res.message || 'All leaderboard-visible users are already up to date.');
+      } else {
+        notify(`Push reminder sent to ${res.sentCount} user${res.sentCount === 1 ? '' : 's'} with pending courses or quizzes.`);
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSendingReminderUid(null);
+    }
+  }
+
+  async function handlePushUserReminder(item: AdminPendingSummary['items'][number]) {
+    if (sendingReminderUid) return;
+    setSendingReminderUid(item.uid);
+    try {
+      await sendAdminReminder({ targetUid: item.uid });
+      setRemindedUid(item.uid);
+      window.setTimeout(() => setRemindedUid((u) => (u === item.uid ? null : u)), 2200);
+      notify(`Push reminder sent to ${item.displayName}.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSendingReminderUid(null);
     }
   }
 
@@ -1545,6 +1587,14 @@ export const AdminPage: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => setShowReminderBox((v) => !v)}
+                disabled={pendingSummary.items.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2e3890] hover:bg-[#232b73] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+              >
+                <Bell className="w-3.5 h-3.5" /> Push Reminder
+              </button>
+              <button
+                type="button"
                 onClick={() => void handleCopyAllWhatsApp()}
                 disabled={pendingSummary.items.length === 0}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
@@ -1570,6 +1620,53 @@ export const AdminPage: React.FC = () => {
             </div>
           </div>
 
+          {showReminderBox && (
+            <form
+              onSubmit={(e) => void handlePushAllReminders(e)}
+              className="bg-indigo-50/80 border border-indigo-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-3"
+            >
+              <div className="flex-1 space-y-1">
+                <div className="text-xs font-bold text-[#2e3890]">
+                  Push In-App &amp; Alert Reminder to All Pending Users (
+                  {
+                    pendingSummary.items.filter(
+                      (i) => i.pendingCourses > 0 || i.pendingQuizzes > 0
+                    ).length
+                  }{' '}
+                  users)
+                </div>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={reminderNote}
+                  onChange={(e) => setReminderNote(e.target.value)}
+                  placeholder="Optional custom note (e.g. Please finish before Friday 5 PM)..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-indigo-200 bg-white text-xs sm:text-sm"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="submit"
+                  disabled={sendingReminderUid === 'ALL'}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2e3890] hover:bg-[#232b73] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {sendingReminderUid === 'ALL' ? 'Sending...' : 'Send Reminder'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowReminderBox(false);
+                    setReminderNote('');
+                  }}
+                  className="px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
@@ -1579,13 +1676,14 @@ export const AdminPage: React.FC = () => {
                     <th className="py-3 px-4">Pending Video Courses</th>
                     <th className="py-3 px-4">Pending Quizzes</th>
                     <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">WhatsApp</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {pendingSummary.items.map((item) => {
                     const allDone = item.pendingCourses === 0 && item.pendingQuizzes === 0;
                     const isRowCopied = copiedWaKey === item.uid;
+                    const isRowReminded = remindedUid === item.uid;
                     return (
                       <tr key={item.uid} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4">
@@ -1636,21 +1734,41 @@ export const AdminPage: React.FC = () => {
                           )}
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyUserWhatsApp(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-800 text-xs font-semibold text-slate-700 cursor-pointer"
-                          >
-                            {isRowCopied ? (
-                              <>
-                                <Check className="w-3.5 h-3.5 text-emerald-600" /> Copied
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" /> Copy
-                              </>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {!allDone && (
+                              <button
+                                type="button"
+                                disabled={Boolean(sendingReminderUid)}
+                                onClick={() => void handlePushUserReminder(item)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-xs font-semibold text-[#2e3890] cursor-pointer"
+                              >
+                                {isRowReminded ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" /> Sent
+                                  </>
+                                ) : (
+                                  <>
+                                    <Bell className="w-3.5 h-3.5" /> Remind
+                                  </>
+                                )}
+                              </button>
                             )}
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyUserWhatsApp(item)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-800 text-xs font-semibold text-slate-700 cursor-pointer"
+                            >
+                              {isRowCopied ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" /> Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" /> Copy WA
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
