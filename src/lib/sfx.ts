@@ -127,6 +127,15 @@ export function playFanfare() {
   });
 }
 
+export function playMotivate() {
+  withAudio((c) => {
+    tone(c, 392.0, 0.0, 0.15, 'triangle', 0.16);
+    tone(c, 440.0, 0.13, 0.15, 'triangle', 0.17);
+    tone(c, 523.25, 0.26, 0.18, 'triangle', 0.19);
+    tone(c, 587.33, 0.42, 0.38, 'sine', 0.18);
+  });
+}
+
 export function playViolationAlarm() {
   if (typeof window === 'undefined') return;
   const c = ensureAudioContext();

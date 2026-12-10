@@ -57,6 +57,10 @@ export const LessonPage: React.FC = () => {
   const linkedQuiz = video?.quizId ? quizzes.find((q) => q.id === video.quizId) : undefined;
   const attempt = linkedQuiz ? attemptMap[linkedQuiz.id] : undefined;
 
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [videoId]);
+
   if (!video) {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-12">
@@ -77,22 +81,37 @@ export const LessonPage: React.FC = () => {
     );
   }
 
+  const courseTitleNorm = (course?.title || '').trim().toLowerCase();
+  const videoTitleDiffers =
+    Boolean(video.title.trim()) && video.title.trim().toLowerCase() !== courseTitleNorm;
+  const quizTitleDiffers =
+    Boolean(linkedQuiz?.title.trim()) &&
+    linkedQuiz!.title.trim().toLowerCase() !== courseTitleNorm;
+
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="max-w-5xl mx-auto px-3.5 sm:px-6 py-4 sm:py-8 space-y-3.5 sm:space-y-5">
+      <h1 className="sr-only">{course ? `${course.title} — ${video.title}` : video.title}</h1>
+
+      <div className="flex items-center justify-between gap-2">
         <Link
           to="/courses"
-          className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-[#2e3890] transition-colors"
+          className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-700 hover:text-[#2e3890] transition-colors min-h-[40px] min-w-0"
         >
-          <ArrowLeft className="w-4 h-4" />
-          {course ? course.title : 'Back to Courses'}
+          <ArrowLeft className="w-4 h-4 shrink-0" />
+          <span className="truncate">{course ? course.title : 'Back to Courses'}</span>
         </Link>
         {video.durationLabel && (
-          <span className="text-xs font-semibold text-slate-500">
-            Duration: {video.durationLabel}
+          <span className="text-xs font-semibold text-slate-500 shrink-0 tabular-nums">
+            {video.durationLabel}
           </span>
         )}
       </div>
+
+      {videoTitleDiffers && (
+        <div className="text-sm font-bold text-slate-800 px-0.5">
+          {video.title}
+        </div>
+      )}
 
       {/* Hero Video Player */}
       <VideoPlayer
@@ -112,30 +131,25 @@ export const LessonPage: React.FC = () => {
         }}
       />
 
-      {/* Heading & Description directly below the Hero Video */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-2">
-        <div className="text-xs font-semibold text-[#2e3890]">
-          {course?.title || 'Training Course'}
-          {video.durationLabel ? ` · ${video.durationLabel}` : ''}
-        </div>
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-balance">
-          {video.title}
-        </h1>
-        {video.description && (
-          <p className="text-slate-600 text-sm sm:text-base leading-relaxed">{video.description}</p>
-        )}
-      </div>
-
+      {/* Post-Video Assessment Card shifted directly below the video status bar */}
       {linkedQuiz && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4 shadow-xs">
           <div className="space-y-1">
-            <div className="text-xs font-semibold text-[#2e3890]">
-              Post-Video Assessment
-            </div>
-            <h2 className="font-display text-lg font-bold text-slate-900">
-              {linkedQuiz.title}
-            </h2>
-            <p className="text-sm text-slate-600">
+            {quizTitleDiffers ? (
+              <>
+                <div className="text-xs font-semibold text-[#2e3890]">
+                  Post-Video Assessment
+                </div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  {linkedQuiz.title}
+                </h2>
+              </>
+            ) : (
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                Post-Video Assessment
+              </h2>
+            )}
+            <p className="text-xs sm:text-sm text-slate-600 tabular-nums">
               {linkedQuiz.questions.length} questions ·{' '}
               {(() => {
                 const sec =
@@ -146,14 +160,14 @@ export const LessonPage: React.FC = () => {
                 const s = sec % 60;
                 return `${m}m ${String(s).padStart(2, '0')}s timer`;
               })()}{' '}
-              · {linkedQuiz.pointsPerQuestion} pts/question · Pass threshold {linkedQuiz.passPercent}%
+              · {linkedQuiz.pointsPerQuestion} pts/question · Pass {linkedQuiz.passPercent}%
             </p>
           </div>
 
           {attempt ? (
             <Link
               to={`/quiz/take/${linkedQuiz.id}`}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors shrink-0 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors shrink-0 whitespace-nowrap"
             >
               <CheckCircle2 className="w-4 h-4" />
               Completed ({attempt.score}/{attempt.maxScore} pts) · Review
@@ -161,13 +175,13 @@ export const LessonPage: React.FC = () => {
           ) : isCompleted ? (
             <Link
               to={`/quiz/take/${linkedQuiz.id}`}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#e71d2e] text-white hover:bg-[#c81625] transition-colors shrink-0 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[46px] rounded-xl text-sm font-semibold bg-[#e71d2e] text-white hover:bg-[#c81625] transition-colors shrink-0 whitespace-nowrap shadow-xs"
             >
               <ClipboardCheck className="w-4 h-4" />
               Start Post-Video Quiz
             </Link>
           ) : (
-            <div className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-slate-100 text-slate-600 border border-slate-200 shrink-0 whitespace-nowrap">
+            <div className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl text-xs sm:text-sm font-medium bg-slate-100 text-slate-600 border border-slate-200 shrink-0 whitespace-nowrap">
               <Lock className="w-4 h-4" />
               Watch 90% of video to unlock
             </div>
@@ -175,29 +189,37 @@ export const LessonPage: React.FC = () => {
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-4 pt-2">
-        {prevVideo ? (
-          <Link
-            to={`/courses/${courseId}/lessons/${prevVideo.id}`}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            Previous: {prevVideo.title}
-          </Link>
-        ) : (
-          <div />
-        )}
+      {video.description && (
+        <p className="text-slate-600 text-xs sm:text-sm leading-relaxed px-1">
+          {video.description}
+        </p>
+      )}
 
-        {nextVideo && (
-          <Link
-            to={`/courses/${courseId}/lessons/${nextVideo.id}`}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
-          >
-            Next: {nextVideo.title}
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-        )}
-      </div>
+      {(prevVideo || nextVideo) && (
+        <div className="flex items-center justify-between gap-4 pt-1">
+          {prevVideo ? (
+            <Link
+              to={`/courses/${courseId}/lessons/${prevVideo.id}`}
+              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Previous: {prevVideo.title}
+            </Link>
+          ) : (
+            <div />
+          )}
+
+          {nextVideo && (
+            <Link
+              to={`/courses/${courseId}/lessons/${nextVideo.id}`}
+              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            >
+              Next: {nextVideo.title}
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          )}
+        </div>
+      )}
     </div>
   );
 };

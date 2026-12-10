@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  ArrowDown,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Clock,
   Lock,
   PlayCircle,
+  Rocket,
   ShieldCheck,
+  Sparkles,
+  Trophy,
   XCircle,
 } from 'lucide-react';
 import {
@@ -24,10 +29,9 @@ import {
 } from '../lib/dbService';
 import {
   launchCelebration,
-  playCorrect,
   playFanfare,
+  playMotivate,
   playTap,
-  playWrong,
   unlockAudio,
 } from '../lib/sfx';
 import type { QuizAttempt, VideoProgress, VideoQuiz } from '../lib/types';
@@ -52,12 +56,16 @@ export const TakeQuizPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [justSubmitted, setJustSubmitted] = useState(false);
+  const [submittedAttempt, setSubmittedAttempt] = useState<QuizAttempt | null>(null);
+  const [animatedScore, setAnimatedScore] = useState<number | null>(null);
+  const [animatedPct, setAnimatedPct] = useState<number | null>(null);
   const [startedAtMs, setStartedAtMs] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const choicesRef = useRef<Record<number, number>>({});
   const submittingRef = useRef(false);
   const autoSubmitTimerRef = useRef<number | null>(null);
+  const resultTopRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     choicesRef.current = choices;
@@ -76,10 +84,11 @@ export const TakeQuizPage: React.FC = () => {
   const quiz = quizzes.find((q) => q.id === quizId);
   const videoCompleted = quiz ? Boolean(progressMap[quiz.videoId]?.completed) : false;
   const existingAttempt = quiz ? attemptMap[quiz.id] : undefined;
+  const displayAttempt = existingAttempt || submittedAttempt;
   const sessionKey = user && quiz ? `welearn_vq_session_${user.uid}_${quiz.id}` : '';
   const violationKey = user && quiz ? `welearn_vq_viol_${user.uid}_${quiz.id}` : '';
   const isEligible = Boolean(
-    user && quiz && videoCompleted && !existingAttempt && quiz.questions.length > 0
+    user && quiz && videoCompleted && !displayAttempt && quiz.questions.length > 0
   );
   const isActiveAttempt = Boolean(isEligible && startedAtMs !== null);
 
@@ -89,7 +98,7 @@ export const TakeQuizPage: React.FC = () => {
 
   // Clear saved draft and exit fullscreen once an attempt exists
   useEffect(() => {
-    if (existingAttempt) {
+    if (displayAttempt) {
       exitFullscreenSafely();
       if (sessionKey) {
         try {
@@ -106,7 +115,60 @@ export const TakeQuizPage: React.FC = () => {
         }
       }
     }
-  }, [existingAttempt, sessionKey, violationKey]);
+  }, [displayAttempt, sessionKey, violationKey]);
+
+  // Smoothly scroll page to the top & animate score count-up right after submitting
+  useEffect(() => {
+    if (!justSubmitted || !displayAttempt) return;
+
+    const scrollToResultTop = () => {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      resultTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+
+    const rafScroll = window.requestAnimationFrame(scrollToResultTop);
+    const settleScroll = window.setTimeout(() => {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }, 220);
+
+    const targetScore = displayAttempt.score;
+    const targetPct =
+      displayAttempt.maxScore > 0
+        ? Math.round((displayAttempt.score / displayAttempt.maxScore) * 100)
+        : 0;
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      setAnimatedScore(targetScore);
+      setAnimatedPct(targetPct);
+      return () => {
+        window.cancelAnimationFrame(rafScroll);
+        window.clearTimeout(settleScroll);
+      };
+    }
+
+    let animFrame = 0;
+    const duration = 680;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const progress = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setAnimatedScore(Math.round(targetScore * eased));
+      setAnimatedPct(Math.round(targetPct * eased));
+      if (progress < 1) {
+        animFrame = window.requestAnimationFrame(tick);
+      }
+    };
+    animFrame = window.requestAnimationFrame(tick);
+
+    return () => {
+      window.cancelAnimationFrame(rafScroll);
+      window.clearTimeout(settleScroll);
+      window.cancelAnimationFrame(animFrame);
+    };
+  }, [justSubmitted, displayAttempt]);
 
   // Restore active quiz session if already started previously (e.g. accidental refresh)
   useEffect(() => {
@@ -191,14 +253,15 @@ export const TakeQuizPage: React.FC = () => {
           }
         }
 
+        setSubmittedAttempt(attempt);
         setJustSubmitted(true);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+
         if (attempt.passed) {
           playFanfare();
           launchCelebration();
-        } else if (attempt.correctCount > 0) {
-          playCorrect();
         } else {
-          playWrong();
+          playMotivate();
         }
       } catch (err) {
         submittingRef.current = false;
@@ -255,6 +318,7 @@ export const TakeQuizPage: React.FC = () => {
     void enterFullscreen();
     setStartedAtMs(now);
     setNowMs(now);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   if (!quiz) {
@@ -274,7 +338,7 @@ export const TakeQuizPage: React.FC = () => {
     );
   }
 
-  if (!videoCompleted && !existingAttempt) {
+  if (!videoCompleted && !displayAttempt) {
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12">
         <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-5">
@@ -307,68 +371,209 @@ export const TakeQuizPage: React.FC = () => {
     );
   }
 
-  if (existingAttempt) {
+  if (displayAttempt) {
     const pct =
-      existingAttempt.maxScore > 0
-        ? Math.round((existingAttempt.score / existingAttempt.maxScore) * 100)
+      displayAttempt.maxScore > 0
+        ? Math.round((displayAttempt.score / displayAttempt.maxScore) * 100)
         : 0;
+    const shownScore = justSubmitted && animatedScore !== null ? animatedScore : displayAttempt.score;
+    const shownPct = justSubmitted && animatedPct !== null ? animatedPct : pct;
+    const isPassed = displayAttempt.passed;
+    const gapToPass = Math.max(0, quiz.passPercent - pct);
+    const isCloseMiss = !isPassed && gapToPass <= 15;
 
     return (
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+      <div ref={resultTopRef} className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
         <div className="flex items-center justify-between gap-4">
           <Link
             to="/quiz"
-            className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-[#2e3890]"
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-[#2e3890] min-h-[40px]"
           >
             <ArrowLeft className="w-4 h-4" />
             Back to Quiz Tab
           </Link>
           <Link
             to="/leaderboard"
-            className="text-sm font-semibold text-[#2e3890] hover:underline"
+            className="text-sm font-semibold text-[#2e3890] hover:underline min-h-[40px] inline-flex items-center"
           >
             View Master Leaderboard
           </Link>
         </div>
 
         <div
-          className={`bg-white border rounded-2xl p-6 sm:p-8 space-y-4 ${
-            existingAttempt.passed ? 'border-emerald-200' : 'border-amber-200'
+          className={`relative overflow-hidden rounded-2xl border p-5 sm:p-8 space-y-5 shadow-sm ${
+            isPassed
+              ? 'border-emerald-200 bg-gradient-to-br from-emerald-50/90 via-white to-teal-50/70'
+              : 'border-amber-200 bg-gradient-to-br from-amber-50/80 via-white to-indigo-50/70'
           } ${justSubmitted ? 'animate-winner-pop' : ''}`}
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div
-                className={`text-xs font-bold uppercase tracking-wider ${
-                  existingAttempt.passed ? 'text-emerald-700' : 'text-amber-700'
-                }`}
-              >
-                {existingAttempt.passed
-                  ? 'Assessment Passed'
-                  : existingAttempt.timedOut
-                    ? 'Auto-Submitted'
-                    : 'Assessment Completed'}
+          {/* Subtle celebratory light sheen */}
+          {justSubmitted && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/70 to-transparent animate-sheen-sweep"
+            />
+          )}
+
+          <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+            <div className="flex items-start gap-4">
+              {/* Animated Pass / Motivate Emblem */}
+              <div className="relative shrink-0 mt-0.5">
+                <span
+                  aria-hidden="true"
+                  className={`absolute inset-0 rounded-2xl ${
+                    isPassed ? 'bg-emerald-400/35' : 'bg-amber-400/35'
+                  } animate-reward-ring`}
+                />
+                <div
+                  className={`relative w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center text-white shadow-md ${
+                    isPassed
+                      ? 'bg-gradient-to-br from-emerald-500 to-teal-600 animate-reward-medallion'
+                      : 'bg-gradient-to-br from-[#2e3890] to-amber-500 animate-motivate-climb'
+                  }`}
+                >
+                  {isPassed ? (
+                    <Trophy className="w-7 h-7 sm:w-8 sm:h-8" />
+                  ) : (
+                    <Rocket className="w-7 h-7 sm:w-8 sm:h-8" />
+                  )}
+                </div>
+                {isPassed && (
+                  <Sparkles
+                    aria-hidden="true"
+                    className="w-4 h-4 text-amber-500 absolute -top-1.5 -right-1.5 drop-shadow-xs animate-winner-pop"
+                  />
+                )}
               </div>
-              <h1 className="font-display text-2xl font-extrabold text-slate-900">
-                {quiz.title}
-              </h1>
-              <p className="text-sm text-slate-600">
-                {existingAttempt.correctCount} of {existingAttempt.totalQuestions} questions correct ({pct}%) · Pass threshold {quiz.passPercent}%
-              </p>
+
+              <div className="space-y-1.5 min-w-0">
+                <div
+                  className={`text-xs font-bold uppercase tracking-wider ${
+                    isPassed ? 'text-emerald-700' : 'text-amber-800'
+                  }`}
+                >
+                  {isPassed
+                    ? 'Assessment Passed'
+                    : displayAttempt.timedOut
+                      ? 'Time Completed · Keep Rising'
+                      : 'Keep Going · Review & Grow'}
+                </div>
+                <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 leading-tight text-balance">
+                  {isPassed
+                    ? pct === 100
+                      ? 'Outstanding! Perfect 100% Score!'
+                      : 'Congratulations! You Passed!'
+                    : isCloseMiss
+                      ? "So Close! Keep Going — You're Almost There!"
+                      : 'Keep Rising! Every Lesson Builds Mastery'}
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  {isPassed ? (
+                    <>
+                      <strong className="text-slate-900 tabular-nums">
+                        {displayAttempt.correctCount}/{displayAttempt.totalQuestions}
+                      </strong>{' '}
+                      correct ({shownPct}%) · Pass threshold {quiz.passPercent}% cleared.
+                    </>
+                  ) : isCloseMiss ? (
+                    <>
+                      You scored <strong className="text-slate-900 tabular-nums">{shownPct}%</strong> (
+                      <span className="tabular-nums">
+                        {displayAttempt.correctCount}/{displayAttempt.totalQuestions}
+                      </span>{' '}
+                      correct) — just <strong className="tabular-nums">{gapToPass}%</strong> shy of the{' '}
+                      {quiz.passPercent}% pass mark. Review the explanations below to lock in every concept!
+                    </>
+                  ) : (
+                    <>
+                      You scored <strong className="text-slate-900 tabular-nums">{shownPct}%</strong> (
+                      <span className="tabular-nums">
+                        {displayAttempt.correctCount}/{displayAttempt.totalQuestions}
+                      </span>{' '}
+                      correct · pass target {quiz.passPercent}%). Review the highlighted answers below — you&apos;ve got this on the next one!
+                    </>
+                  )}
+                </p>
+              </div>
             </div>
 
-            <div className="bg-slate-50 border border-slate-200 rounded-xl px-5 py-3 text-center shrink-0">
+            <div
+              className={`rounded-xl px-5 py-3 text-center shrink-0 border ${
+                isPassed
+                  ? 'bg-white border-emerald-200'
+                  : 'bg-white border-amber-200'
+              }`}
+            >
               <div className="text-xs font-medium text-slate-500">Points Added</div>
-              <div className="font-display text-2xl font-extrabold text-[#2e3890] tabular-nums">
-                +{existingAttempt.score}
+              <div
+                className={`font-display text-2xl sm:text-3xl font-extrabold tabular-nums ${
+                  isPassed ? 'text-emerald-700' : 'text-[#2e3890]'
+                }`}
+              >
+                +{shownScore}
               </div>
             </div>
           </div>
+
+          {/* Score vs Pass Threshold Progress Bar */}
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
+              <span className={isPassed ? 'text-emerald-800' : 'text-slate-700'}>
+                Your Score: {shownPct}%
+              </span>
+              <span className="text-slate-500">Pass Mark: {quiz.passPercent}%</span>
+            </div>
+            <div className="relative h-2.5 w-full rounded-full bg-slate-200/80 overflow-hidden">
+              <div
+                className={`h-full rounded-full animate-bar-reveal ${
+                  isPassed
+                    ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                    : 'bg-gradient-to-r from-amber-500 to-[#2e3890]'
+                }`}
+                style={{ width: `${Math.max(4, pct)}%` }}
+              />
+              {!isPassed && quiz.passPercent > 0 && quiz.passPercent < 100 && (
+                <div
+                  aria-hidden="true"
+                  className="absolute top-0 bottom-0 w-0.5 bg-slate-700/75"
+                  style={{ left: `${quiz.passPercent}%` }}
+                />
+              )}
+            </div>
+          </div>
+
+          {/* Quick Next-Step Actions */}
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <Link
+              to="/courses"
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold text-white transition-colors ${
+                isPassed
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : 'bg-[#2e3890] hover:bg-[#232b73]'
+              }`}
+            >
+              <BookOpen className="w-4 h-4" />
+              Back to Video Courses
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                document.getElementById('answer-review')?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'start',
+                });
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 transition-colors cursor-pointer"
+            >
+              <ArrowDown className="w-4 h-4" />
+              Review Answers
+            </button>
+          </div>
         </div>
 
-        <div className="space-y-4">
+        <div id="answer-review" className="space-y-4 scroll-mt-4">
           {quiz.questions.map((q, idx) => {
-            const ans = existingAttempt.answers.find((a) => a.qIndex === idx);
+            const ans = displayAttempt.answers.find((a) => a.qIndex === idx);
             const unanswered = !ans || ans.choice < 0;
             return (
               <div
@@ -380,11 +585,11 @@ export const TakeQuizPage: React.FC = () => {
                     {idx + 1}. {q.q}
                   </h2>
                   {ans?.ok ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 shrink-0">
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 shrink-0 tabular-nums">
                       <CheckCircle2 className="w-4 h-4" /> +{ans.pts} pts
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 shrink-0">
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 shrink-0 tabular-nums">
                       <XCircle className="w-4 h-4" />{' '}
                       {unanswered ? 'Unanswered · 0 pts' : '0 pts'}
                     </span>

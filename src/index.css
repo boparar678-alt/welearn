@@ -40,12 +40,68 @@
   100% { width: 0%; }
 }
 
+@keyframes rewardMedallion {
+  0% { opacity: 0; transform: scale(0.55) rotate(-12deg); }
+  60% { opacity: 1; transform: scale(1.08) rotate(4deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
+@keyframes rewardRing {
+  0% { opacity: 0.65; transform: scale(0.9); }
+  100% { opacity: 0; transform: scale(1.65); }
+}
+
+@keyframes motivateClimb {
+  0% { opacity: 0; transform: translateY(18px) scale(0.84); }
+  65% { opacity: 1; transform: translateY(-4px) scale(1.05); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motivateFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes barReveal {
+  0% { transform: scaleX(0); }
+  100% { transform: scaleX(1); }
+}
+
+@keyframes sheenSweep {
+  0% { opacity: 0; transform: translateX(-120%) skewX(-18deg); }
+  30% { opacity: 0.55; }
+  100% { opacity: 0; transform: translateX(220%) skewX(-18deg); }
+}
+
 .animate-winner-pop {
   animation: winnerPop 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-upload-bar {
   animation: uploadBarShrink 5s linear forwards;
+}
+
+.animate-reward-medallion {
+  animation: rewardMedallion 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-reward-ring {
+  animation: rewardRing 1.35s cubic-bezier(0.16, 1, 0.3, 1) 0.15s 2 both;
+}
+
+.animate-motivate-climb {
+  animation:
+    motivateClimb 0.6s cubic-bezier(0.16, 1, 0.3, 1) both,
+    motivateFloat 2.6s ease-in-out 0.65s infinite;
+}
+
+.animate-bar-reveal {
+  transform-origin: left center;
+  animation: barReveal 0.75s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
+}
+
+.animate-sheen-sweep {
+  animation: sheenSweep 1.2s cubic-bezier(0.16, 1, 0.3, 1) 0.2s both;
 }
 
 .animate-podium-1 {
@@ -61,6 +117,11 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-winner-pop,
   .animate-upload-bar,
+  .animate-reward-medallion,
+  .animate-reward-ring,
+  .animate-motivate-climb,
+  .animate-bar-reveal,
+  .animate-sheen-sweep,
   .animate-podium-1,
   .animate-podium-2,
   .animate-podium-3 {
