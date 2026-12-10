@@ -178,6 +178,19 @@ export interface LeaderboardHiddenEntry {
   hiddenBy: string;
 }
 
+export interface UserCategoryPendingItem {
+  category: string;
+  totalCourses: number;
+  completedCourses: number;
+  pendingCourses: number;
+  totalVideos: number;
+  completedVideos: number;
+  pendingVideos: number;
+  totalQuizzes: number;
+  completedQuizzes: number;
+  pendingQuizzes: number;
+}
+
 export interface UserPendingSummaryItem {
   uid: string;
   displayName: string;
@@ -190,6 +203,7 @@ export interface UserPendingSummaryItem {
   completedVideos: number;
   pendingQuizzes: number;
   completedQuizzes: number;
+  byCategory?: UserCategoryPendingItem[];
 }
 
 export interface AdminPendingSummary {
@@ -198,6 +212,7 @@ export interface AdminPendingSummary {
     totalVideos: number;
     totalQuizzes: number;
   };
+  categories?: string[];
   items: UserPendingSummaryItem[];
 }
 

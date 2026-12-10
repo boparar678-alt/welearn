@@ -270,6 +270,47 @@ export function formatWhatsAppLeaderboard(title: string, list: WhatsAppRow[]): s
   return lines.filter((l, idx) => !(l === '' && lines[idx - 1] === '')).join('\n');
 }
 
+export interface WhatsAppUserStatusRow {
+  name: string;
+  avatar?: string;
+  pendingCourses: number;
+  totalCourses: number;
+  pendingQuizzes: number;
+  totalQuizzes: number;
+}
+
+export function formatWhatsAppUserStatus(list: WhatsAppUserStatusRow[]): string {
+  const pendingOnly = list.filter((r) => r.pendingCourses > 0 || r.pendingQuizzes > 0);
+  const completedCount = list.length - pendingOnly.length;
+  const lines = [
+    '📋 *WeLearn Pending Training Status*',
+    `_${pendingOnly.length} pending · ${completedCount} up to date_`,
+    '',
+  ];
+  if (list.length === 0) {
+    lines.push('_No leaderboard-visible users found._');
+  } else if (pendingOnly.length === 0) {
+    lines.push('✅ *All learners have completed all video courses and quizzes!*');
+  } else {
+    pendingOnly.forEach((row, idx) => {
+      const avatar = row.avatar ? `${row.avatar} ` : '';
+      const courseWord = row.pendingCourses === 1 ? 'course' : 'courses';
+      const quizWord = row.pendingQuizzes === 1 ? 'quiz' : 'quizzes';
+      lines.push(
+        `${idx + 1}. ${avatar}*${row.name}* — ${row.pendingCourses} pending video ${courseWord}, ${row.pendingQuizzes} pending ${quizWord}`
+      );
+    });
+    if (completedCount > 0) {
+      lines.push(
+        '',
+        `✅ _${completedCount} other user${completedCount === 1 ? '' : 's'} up to date_`
+      );
+    }
+  }
+  lines.push('', '_Shared from WeLearn by ASPIRA_');
+  return lines.filter((l, idx) => !(l === '' && lines[idx - 1] === '')).join('\n');
+}
+
 export async function copyText(text: string): Promise<boolean> {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     try {

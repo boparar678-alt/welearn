@@ -589,6 +589,7 @@ export function subscribeAdminPendingSummary(
         if (active) {
           onData({
             totals: res.totals || { totalCourses: 0, totalVideos: 0, totalQuizzes: 0 },
+            categories: res.categories || [],
             items: res.items || [],
           });
         }

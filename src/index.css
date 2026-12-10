@@ -35,8 +35,17 @@
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 
+@keyframes uploadBarShrink {
+  0% { width: 100%; }
+  100% { width: 0%; }
+}
+
 .animate-winner-pop {
   animation: winnerPop 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-upload-bar {
+  animation: uploadBarShrink 5s linear forwards;
 }
 
 .animate-podium-1 {
@@ -51,6 +60,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-winner-pop,
+  .animate-upload-bar,
   .animate-podium-1,
   .animate-podium-2,
   .animate-podium-3 {

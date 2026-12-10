@@ -2198,9 +2198,34 @@ app.get('/api/admin/pending-summary', requireAdmin, (req, res) => {
   const activeCourses = publishedCourses.filter(
     (c) => (videosByCourse.get(c.id) || []).length > 0
   );
+  const activeCourseById = new Map(activeCourses.map((c) => [c.id, c]));
   const publishedQuizzes = Object.values(appDb.videoQuizzes).filter(
     (q) => q && q.published && publishedVideoById.has(q.videoId)
   );
+
+  const categoryMap = new Map();
+  for (const c of activeCourses) {
+    const cat = String(c.category || 'General').trim() || 'General';
+    if (!categoryMap.has(cat)) {
+      categoryMap.set(cat, { courses: [], videos: [], quizzes: [] });
+    }
+    const bucket = categoryMap.get(cat);
+    bucket.courses.push(c);
+    const vids = videosByCourse.get(c.id) || [];
+    bucket.videos.push(...vids);
+  }
+  for (const q of publishedQuizzes) {
+    const vid = publishedVideoById.get(q.videoId);
+    const parentCourse = vid ? activeCourseById.get(vid.courseId) : null;
+    if (!parentCourse) continue;
+    const cat = String(parentCourse.category || 'General').trim() || 'General';
+    if (!categoryMap.has(cat)) {
+      categoryMap.set(cat, { courses: [], videos: [], quizzes: [] });
+    }
+    categoryMap.get(cat).quizzes.push(q);
+  }
+
+  const categories = Array.from(categoryMap.keys()).sort((a, b) => a.localeCompare(b));
 
   const items = [];
   for (const u of Object.values(appDb.users)) {
@@ -2230,6 +2255,42 @@ app.get('/api/admin/pending-summary', requireAdmin, (req, res) => {
       }
     }
 
+    const byCategory = categories.map((cat) => {
+      const bucket = categoryMap.get(cat);
+      let catCompletedCourses = 0;
+      for (const c of bucket.courses) {
+        const vids = videosByCourse.get(c.id) || [];
+        const allWatched = vids.every((v) => {
+          const prog = appDb.videoProgress[`${u.uid}_${v.id}`];
+          return Boolean(prog && prog.completed);
+        });
+        if (allWatched) catCompletedCourses += 1;
+      }
+      let catCompletedVideos = 0;
+      for (const v of bucket.videos) {
+        const prog = appDb.videoProgress[`${u.uid}_${v.id}`];
+        if (prog && prog.completed) catCompletedVideos += 1;
+      }
+      let catCompletedQuizzes = 0;
+      for (const q of bucket.quizzes) {
+        if (appDb.quizAttempts[`${u.uid}_${q.id}`]) {
+          catCompletedQuizzes += 1;
+        }
+      }
+      return {
+        category: cat,
+        totalCourses: bucket.courses.length,
+        completedCourses: catCompletedCourses,
+        pendingCourses: bucket.courses.length - catCompletedCourses,
+        totalVideos: bucket.videos.length,
+        completedVideos: catCompletedVideos,
+        pendingVideos: bucket.videos.length - catCompletedVideos,
+        totalQuizzes: bucket.quizzes.length,
+        completedQuizzes: catCompletedQuizzes,
+        pendingQuizzes: bucket.quizzes.length - catCompletedQuizzes,
+      };
+    });
+
     items.push({
       uid: u.uid,
       displayName: u.displayName || 'User',
@@ -2242,6 +2303,7 @@ app.get('/api/admin/pending-summary', requireAdmin, (req, res) => {
       completedVideos,
       pendingQuizzes: publishedQuizzes.length - completedQuizzes,
       completedQuizzes,
+      byCategory,
     });
   }
 
@@ -2257,6 +2319,7 @@ app.get('/api/admin/pending-summary', requireAdmin, (req, res) => {
       totalVideos: publishedVideos.length,
       totalQuizzes: publishedQuizzes.length,
     },
+    categories,
     items,
   });
 });
