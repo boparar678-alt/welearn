@@ -178,6 +178,29 @@ export interface LeaderboardHiddenEntry {
   hiddenBy: string;
 }
 
+export interface UserPendingSummaryItem {
+  uid: string;
+  displayName: string;
+  avatar: string;
+  department: string;
+  role: UserRole;
+  pendingCourses: number;
+  completedCourses: number;
+  pendingVideos: number;
+  completedVideos: number;
+  pendingQuizzes: number;
+  completedQuizzes: number;
+}
+
+export interface AdminPendingSummary {
+  totals: {
+    totalCourses: number;
+    totalVideos: number;
+    totalQuizzes: number;
+  };
+  items: UserPendingSummaryItem[];
+}
+
 export const AVATAR_OPTIONS = [
   '🦊', '🐼', '🦁', '🐯', '🐸', '🦉', '🦄', '🐙',
   '🐝', '🦋', '🚀', '⚡', '🎯', '🌟', '🔥', '🧠',

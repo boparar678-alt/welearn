@@ -3,6 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import {
   BookOpen,
+  CheckCircle2,
+  Clock,
   Copy,
   Download,
   Eye,
@@ -12,6 +14,7 @@ import {
   Pencil,
   Radio,
   RotateCcw,
+  Search,
   Sparkles,
   Trash2,
   Upload,
@@ -33,6 +36,7 @@ import {
   resetUserPasswordByAdmin,
   saveVideoQuiz,
   setLeaderboardHidden,
+  subscribeAdminPendingSummary,
   subscribeCourses,
   subscribeLeaderboardHidden,
   subscribePublicProfiles,
@@ -51,6 +55,7 @@ import {
   AVATAR_OPTIONS,
   isSoleAdminEmail,
   SOLE_ADMIN_EMAIL,
+  type AdminPendingSummary,
   type Course,
   type CourseVideo,
   type LeaderboardHiddenEntry,
@@ -94,6 +99,11 @@ export const AdminPage: React.FC = () => {
   const [scoreEntries, setScoreEntries] = useState<ScoreEntry[]>([]);
   const [publicProfiles, setPublicProfiles] = useState<PublicProfile[]>([]);
   const [hiddenEntries, setHiddenEntries] = useState<LeaderboardHiddenEntry[]>([]);
+  const [pendingSummary, setPendingSummary] = useState<AdminPendingSummary>({
+    totals: { totalCourses: 0, totalVideos: 0, totalQuizzes: 0 },
+    items: [],
+  });
+  const [pendingSearch, setPendingSearch] = useState('');
   const [emailMap, setEmailMap] = useState<Record<string, string>>({});
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -107,6 +117,7 @@ export const AdminPage: React.FC = () => {
       subscribeScoreEntries(setScoreEntries, true),
       subscribePublicProfiles(setPublicProfiles),
       subscribeLeaderboardHidden(setHiddenEntries),
+      subscribeAdminPendingSummary(setPendingSummary),
     ];
     fetchUsersForAdmin()
       .then((list) => {
@@ -436,6 +447,38 @@ export const AdminPage: React.FC = () => {
     return scoreEntries.filter((s) => s.sourceType === resultsFilter);
   }, [scoreEntries, resultsFilter]);
 
+  const filteredPendingUsers = useMemo(() => {
+    const q = pendingSearch.trim().toLowerCase();
+    if (!q) return pendingSummary.items;
+    return pendingSummary.items.filter(
+      (item) =>
+        item.displayName.toLowerCase().includes(q) ||
+        item.department.toLowerCase().includes(q)
+    );
+  }, [pendingSummary.items, pendingSearch]);
+
+  function handleExportPendingCsv() {
+    const { totals } = pendingSummary;
+    const rows = filteredPendingUsers.map((item) => ({
+      Name: item.displayName,
+      Department: item.department || '',
+      Role: item.role,
+      PendingCourses: item.pendingCourses,
+      CompletedCourses: item.completedCourses,
+      TotalCourses: totals.totalCourses,
+      PendingVideos: item.pendingVideos,
+      WatchedVideos: item.completedVideos,
+      TotalVideos: totals.totalVideos,
+      PendingQuizzes: item.pendingQuizzes,
+      CompletedQuizzes: item.completedQuizzes,
+      TotalQuizzes: totals.totalQuizzes,
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Pending Training');
+    XLSX.writeFile(wb, 'welearn_pending_courses_quizzes.csv');
+  }
+
   const { hiddenKeySet, hiddenUidSet } = useMemo(() => {
     const keys = new Set<string>();
     const uids = new Set<string>();
@@ -599,6 +642,129 @@ export const AdminPage: React.FC = () => {
       {/* ---------------- TAB 2: COURSES & VIDEO QUIZZES ---------------- */}
       {tab === 'courses' && isAdmin && (
         <div className="space-y-8">
+          {/* Pending Video Courses & Quizzes per Leaderboard-Visible User */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Pending Video Courses &amp; Quizzes by User
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Lists only active users visible on the leaderboard ({pendingSummary.items.length} users ·{' '}
+                  {pendingSummary.totals.totalCourses} active courses · {pendingSummary.totals.totalVideos} videos ·{' '}
+                  {pendingSummary.totals.totalQuizzes} video quizzes).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={pendingSearch}
+                    onChange={(e) => setPendingSearch(e.target.value)}
+                    placeholder="Filter user or dept..."
+                    className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white w-48"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportPendingCsv}
+                  disabled={filteredPendingUsers.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-slate-800 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export CSV
+                </button>
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <div className="overflow-x-auto max-h-[380px] overflow-y-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase tracking-wider text-slate-500">
+                      <th className="py-2.5 px-4">User</th>
+                      <th className="py-2.5 px-4">Pending Video Courses</th>
+                      <th className="py-2.5 px-4">Pending Videos</th>
+                      <th className="py-2.5 px-4">Pending Video Quizzes</th>
+                      <th className="py-2.5 px-4 text-right">Overall Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredPendingUsers.map((item) => {
+                      const allDone = item.pendingCourses === 0 && item.pendingQuizzes === 0;
+                      return (
+                        <tr key={item.uid} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 px-4">
+                            <div className="font-semibold text-slate-900">
+                              {item.avatar} {item.displayName}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {item.department || item.role}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-4 tabular-nums">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold ${
+                                item.pendingCourses === 0
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {item.pendingCourses} pending
+                            </span>
+                            <span className="ml-2 text-xs text-slate-500">
+                              ({item.completedCourses}/{pendingSummary.totals.totalCourses} done)
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 tabular-nums">
+                            <span className="text-xs font-semibold text-slate-800">
+                              {item.pendingVideos} pending
+                            </span>
+                            <span className="ml-1.5 text-xs text-slate-500">
+                              ({item.completedVideos}/{pendingSummary.totals.totalVideos} watched)
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 tabular-nums">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold ${
+                                item.pendingQuizzes === 0
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-rose-50 text-[#e71d2e]'
+                              }`}
+                            >
+                              {item.pendingQuizzes} pending
+                            </span>
+                            <span className="ml-2 text-xs text-slate-500">
+                              ({item.completedQuizzes}/{pendingSummary.totals.totalQuizzes} done)
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            {allDone ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-xs font-semibold">
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Up to date
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 text-xs font-semibold tabular-nums">
+                                <Clock className="w-3.5 h-3.5" /> {item.pendingCourses + item.pendingQuizzes} left
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {filteredPendingUsers.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-xs text-slate-500">
+                          No leaderboard-visible users match your filter.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
           {/* Course Form + List */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <form onSubmit={handleSaveCourse} className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">

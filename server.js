@@ -2181,6 +2181,86 @@ app.post('/api/admin/leaderboard-hidden', requireAdmin, async (req, res) => {
 /* ------------------------------------------------------------------ */
 /* Admin Users, Retakes & JSON Backup REST API                        */
 /* ------------------------------------------------------------------ */
+app.get('/api/admin/pending-summary', requireAdmin, (req, res) => {
+  const publishedCourses = Object.values(appDb.courses).filter((c) => c && c.published);
+  const publishedCourseIds = new Set(publishedCourses.map((c) => c.id));
+  const publishedVideos = Object.values(appDb.videos).filter(
+    (v) => v && v.published && publishedCourseIds.has(v.courseId)
+  );
+  const videosByCourse = new Map();
+  const publishedVideoById = new Map();
+  for (const v of publishedVideos) {
+    publishedVideoById.set(v.id, v);
+    const list = videosByCourse.get(v.courseId) || [];
+    list.push(v);
+    videosByCourse.set(v.courseId, list);
+  }
+  const activeCourses = publishedCourses.filter(
+    (c) => (videosByCourse.get(c.id) || []).length > 0
+  );
+  const publishedQuizzes = Object.values(appDb.videoQuizzes).filter(
+    (q) => q && q.published && publishedVideoById.has(q.videoId)
+  );
+
+  const items = [];
+  for (const u of Object.values(appDb.users)) {
+    if (!u || u.disabled) continue;
+    if (isHiddenOnLeaderboard(u.displayName, u.uid)) continue;
+
+    let completedCourses = 0;
+    for (const c of activeCourses) {
+      const vids = videosByCourse.get(c.id) || [];
+      const allWatched = vids.every((v) => {
+        const prog = appDb.videoProgress[`${u.uid}_${v.id}`];
+        return Boolean(prog && prog.completed);
+      });
+      if (allWatched) completedCourses += 1;
+    }
+
+    let completedVideos = 0;
+    for (const v of publishedVideos) {
+      const prog = appDb.videoProgress[`${u.uid}_${v.id}`];
+      if (prog && prog.completed) completedVideos += 1;
+    }
+
+    let completedQuizzes = 0;
+    for (const q of publishedQuizzes) {
+      if (appDb.quizAttempts[`${u.uid}_${q.id}`]) {
+        completedQuizzes += 1;
+      }
+    }
+
+    items.push({
+      uid: u.uid,
+      displayName: u.displayName || 'User',
+      avatar: u.avatar || '🦊',
+      department: u.department || '',
+      role: u.role || 'employee',
+      pendingCourses: activeCourses.length - completedCourses,
+      completedCourses,
+      pendingVideos: publishedVideos.length - completedVideos,
+      completedVideos,
+      pendingQuizzes: publishedQuizzes.length - completedQuizzes,
+      completedQuizzes,
+    });
+  }
+
+  items.sort(
+    (a, b) =>
+      b.pendingCourses + b.pendingQuizzes - (a.pendingCourses + a.pendingQuizzes) ||
+      a.displayName.localeCompare(b.displayName)
+  );
+
+  res.json({
+    totals: {
+      totalCourses: activeCourses.length,
+      totalVideos: publishedVideos.length,
+      totalQuizzes: publishedQuizzes.length,
+    },
+    items,
+  });
+});
+
 app.get('/api/admin/users', requireAdmin, (req, res) => {
   const items = Object.values(appDb.users).map(sanitizeUser);
   res.json({ items });

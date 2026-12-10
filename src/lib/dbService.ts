@@ -1,6 +1,7 @@
 import { apiFetch } from './apiClient';
 import { createSocket, type ClientSocket } from './socket';
 import type {
+  AdminPendingSummary,
   Course,
   CourseVideo,
   LeaderboardHiddenEntry,
@@ -575,6 +576,45 @@ export async function resetUserPasswordByAdmin(targetUid: string, newPassword: s
 export async function fetchUsersForAdmin(): Promise<UserPrivate[]> {
   const res = await apiFetch<{ items: UserPrivate[] }>('/api/admin/users');
   return res.items || [];
+}
+
+export function subscribeAdminPendingSummary(
+  onData: (summary: AdminPendingSummary) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  let active = true;
+  const load = () => {
+    void apiFetch<AdminPendingSummary>('/api/admin/pending-summary')
+      .then((res) => {
+        if (active) {
+          onData({
+            totals: res.totals || { totalCourses: 0, totalVideos: 0, totalQuizzes: 0 },
+            items: res.items || [],
+          });
+        }
+      })
+      .catch((err) => {
+        if (active && onError) {
+          onError(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+  };
+  const unsub = subscribeCollection(
+    [
+      'users',
+      'courses',
+      'videos',
+      'videoQuizzes',
+      'videoProgress',
+      'quizAttempts',
+      'leaderboardHidden',
+    ],
+    load
+  );
+  return () => {
+    active = false;
+    unsub();
+  };
 }
 
 export async function setLeaderboardHidden(params: {
