@@ -279,6 +279,7 @@ export const ProfilePage: React.FC = () => {
         </div>
       )}
 
+
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="p-5 border-b border-slate-100">
           <h2 className="font-display text-lg font-bold text-slate-900">Your Score History</h2>

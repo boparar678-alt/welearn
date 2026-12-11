@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { CheckCircle2, ClipboardCheck, Lock, PlayCircle, Radio } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, Download, Lock, PlayCircle, Radio } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { computeCourseCertificate, downloadCourseCertificatePdf } from '../lib/certificates';
 import {
   subscribeCourses,
   subscribeLiveQuizzes,
@@ -19,16 +20,16 @@ import type {
   VideoQuiz,
 } from '../lib/types';
 
-type QuizPrimaryTab = 'live' | 'assessments';
+type QuizPrimaryTab = 'assessments' | 'live';
 type AssessmentFilter = 'pending' | 'completed';
 
 export const QuizTabPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialTab: QuizPrimaryTab =
-    searchParams.get('tab') === 'assessments' ? 'assessments' : 'live';
+    searchParams.get('tab') === 'live' ? 'live' : 'assessments';
   const [activeTab, setActiveTab] = useState<QuizPrimaryTab>(initialTab);
   const [assessmentFilter, setAssessmentFilter] = useState<AssessmentFilter>('pending');
 
@@ -42,12 +43,11 @@ export const QuizTabPage: React.FC = () => {
   const [joinCode, setJoinCode] = useState('');
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
+  const [downloadingQuizId, setDownloadingQuizId] = useState<string | null>(null);
 
   useEffect(() => {
     const paramTab = searchParams.get('tab');
-    if (paramTab === 'assessments' || paramTab === 'live') {
-      setActiveTab(paramTab);
-    }
+    setActiveTab(paramTab === 'live' ? 'live' : 'assessments');
   }, [searchParams]);
 
   function selectTab(next: QuizPrimaryTab) {
@@ -145,7 +145,7 @@ export const QuizTabPage: React.FC = () => {
           Quizzes
         </h1>
         <p className="hidden sm:block text-slate-600 text-sm">
-          Join a Live Quiz or complete your Post-Video Assessments.
+          Complete your Post-Video Assessments or join a Live Quiz.
         </p>
       </div>
 
@@ -153,33 +153,8 @@ export const QuizTabPage: React.FC = () => {
       <div
         role="tablist"
         aria-label="Quiz type"
-        className="grid grid-cols-[0.82fr_1.18fr] sm:grid-cols-2 gap-1.5 sm:gap-3 p-1 sm:p-1.5 bg-slate-100 rounded-xl sm:rounded-2xl border border-slate-200"
+        className="grid grid-cols-[1.18fr_0.82fr] sm:grid-cols-2 gap-1.5 sm:gap-3 p-1 sm:p-1.5 bg-slate-100 rounded-xl sm:rounded-2xl border border-slate-200"
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'live'}
-          onClick={() => selectTab('live')}
-          className={`flex items-center justify-center gap-1.5 sm:gap-2.5 px-2.5 sm:px-4 py-2.5 sm:py-3.5 rounded-lg sm:rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap min-h-[44px] ${
-            activeTab === 'live'
-              ? 'bg-[#2e3890] text-white shadow-xs'
-              : 'text-slate-700 hover:bg-white/80'
-          }`}
-        >
-          <Radio className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span>Live Quiz</span>
-          {openLive.length > 0 && (
-            <span
-              aria-label={`${openLive.length} live sessions`}
-              className={`inline-flex items-center justify-center min-w-[18px] sm:min-w-[20px] h-[18px] sm:h-[20px] px-1 sm:px-1.5 rounded-full bg-[#e71d2e] text-white text-[11px] sm:text-xs font-bold leading-none tabular-nums ${
-                activeTab === 'live' ? 'ring-2 ring-white/90' : ''
-              }`}
-            >
-              {openLive.length}
-            </span>
-          )}
-        </button>
-
         <button
           type="button"
           role="tab"
@@ -201,6 +176,31 @@ export const QuizTabPage: React.FC = () => {
               }`}
             >
               {pendingAssessments.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'live'}
+          onClick={() => selectTab('live')}
+          className={`flex items-center justify-center gap-1.5 sm:gap-2.5 px-2.5 sm:px-4 py-2.5 sm:py-3.5 rounded-lg sm:rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap min-h-[44px] ${
+            activeTab === 'live'
+              ? 'bg-[#2e3890] text-white shadow-xs'
+              : 'text-slate-700 hover:bg-white/80'
+          }`}
+        >
+          <Radio className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span>Live Quiz</span>
+          {openLive.length > 0 && (
+            <span
+              aria-label={`${openLive.length} live sessions`}
+              className={`inline-flex items-center justify-center min-w-[18px] sm:min-w-[20px] h-[18px] sm:h-[20px] px-1 sm:px-1.5 rounded-full bg-[#e71d2e] text-white text-[11px] sm:text-xs font-bold leading-none tabular-nums ${
+                activeTab === 'live' ? 'ring-2 ring-white/90' : ''
+              }`}
+            >
+              {openLive.length}
             </span>
           )}
         </button>
@@ -417,9 +417,20 @@ export const QuizTabPage: React.FC = () => {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {completedAssessments.map((q) => {
-                const course = courseMap[q.courseId];
+                const course = courseMap[q.courseId] || (videoMap[q.videoId] ? courseMap[videoMap[q.videoId].courseId] : undefined);
                 const video = videoMap[q.videoId];
                 const attempt = attemptMap[q.id];
+                const certInfo =
+                  course && user
+                    ? computeCourseCertificate(
+                        course,
+                        videos,
+                        quizzes,
+                        progressMap,
+                        attemptMap,
+                        user.uid
+                      )
+                    : null;
 
                 return (
                   <div
@@ -447,17 +458,37 @@ export const QuizTabPage: React.FC = () => {
                     </div>
 
                     {attempt && (
-                      <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-100">
                         <div className="text-sm font-bold text-emerald-700 tabular-nums">
                           Score: {attempt.score} / {attempt.maxScore} pts
                         </div>
-                        <Link
-                          to={`/quiz/take/${q.id}`}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <CheckCircle2 className="w-4 h-4" />
-                          Review
-                        </Link>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {certInfo?.eligible && profile && (
+                            <button
+                              type="button"
+                              disabled={downloadingQuizId === q.id}
+                              onClick={async () => {
+                                setDownloadingQuizId(q.id);
+                                try {
+                                  await downloadCourseCertificatePdf(certInfo, profile);
+                                } finally {
+                                  setDownloadingQuizId(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2e3890] hover:bg-[#232b73] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                            >
+                              <Download className="w-4 h-4" />
+                              {downloadingQuizId === q.id ? 'Generating...' : 'Download Certificate'}
+                            </button>
+                          )}
+                          <Link
+                            to={`/quiz/take/${q.id}`}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            Review
+                          </Link>
+                        </div>
                       </div>
                     )}
                   </div>
