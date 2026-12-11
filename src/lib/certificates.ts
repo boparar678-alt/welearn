@@ -128,7 +128,11 @@ export function computeCourseCertificate(
     const att = attemptMap[q.id];
     if (att) {
       completedQuizzes += 1;
-      if (att.passed) passedQuizzes += 1;
+      const threshold = q.passPercent && q.passPercent > 0 ? q.passPercent : 60;
+      const attPct = att.maxScore > 0 ? Math.round((att.score / att.maxScore) * 100) : 0;
+      if (att.passed && attPct >= threshold) {
+        passedQuizzes += 1;
+      }
       totalCorrect += Number(att.correctCount || 0);
       totalQuestions += Number(att.totalQuestions || q.questions.length || 0);
       totalPoints += Number(att.score || 0);
@@ -137,10 +141,13 @@ export function computeCourseCertificate(
     }
   }
 
+  const allPassed = courseQuizzes.length === 0 || passedQuizzes === courseQuizzes.length;
+
   const eligible =
     courseVideos.length > 0 &&
     completedVideos === courseVideos.length &&
-    completedQuizzes === courseQuizzes.length;
+    completedQuizzes === courseQuizzes.length &&
+    allPassed;
 
   const accuracyPercent =
     maxPoints > 0
@@ -149,7 +156,6 @@ export function computeCourseCertificate(
         ? Math.round((totalCorrect / totalQuestions) * 100)
         : 100;
 
-  const allPassed = courseQuizzes.length === 0 || passedQuizzes === courseQuizzes.length;
   const completedAtMs = latestMs > 0 ? latestMs : Date.now();
   const year = new Date(completedAtMs).getFullYear();
   const certificateCode = `WL-${year}-${stableHashHex(`${uid}|${course.id}`)}`;
@@ -488,6 +494,9 @@ export async function downloadCourseCertificatePdf(
   info: CourseCertificateInfo,
   profile: Pick<UserPrivate, 'displayName' | 'department' | 'email'>
 ): Promise<string> {
+  if (!info.eligible || !info.allPassed) {
+    throw new Error('Pass threshold must be met before downloading a certificate.');
+  }
   const issuedDateStr = formatIssuedDate(info.completedAtMs);
   const quizText =
     info.totalQuizzes > 0

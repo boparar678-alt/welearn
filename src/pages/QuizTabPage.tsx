@@ -457,40 +457,67 @@ export const QuizTabPage: React.FC = () => {
                       </p>
                     </div>
 
-                    {attempt && (
-                      <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-100">
-                        <div className="text-sm font-bold text-emerald-700 tabular-nums">
-                          Score: {attempt.score} / {attempt.maxScore} pts
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          {certInfo?.eligible && profile && (
-                            <button
-                              type="button"
-                              disabled={downloadingQuizId === q.id}
-                              onClick={async () => {
-                                setDownloadingQuizId(q.id);
-                                try {
-                                  await downloadCourseCertificatePdf(certInfo, profile);
-                                } finally {
-                                  setDownloadingQuizId(null);
-                                }
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2e3890] hover:bg-[#232b73] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                    {attempt && (() => {
+                      const passThreshold =
+                        q.passPercent && q.passPercent > 0 ? q.passPercent : 60;
+                      const attemptPct =
+                        attempt.maxScore > 0
+                          ? Math.round((attempt.score / attempt.maxScore) * 100)
+                          : 0;
+                      const quizPassed = Boolean(attempt.passed) && attemptPct >= passThreshold;
+
+                      return (
+                        <div className="space-y-2 pt-3 border-t border-slate-100">
+                          <div className="flex flex-wrap items-center justify-between gap-2.5">
+                            <div
+                              className={`text-sm font-bold tabular-nums ${
+                                quizPassed ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
                             >
-                              <Download className="w-4 h-4" />
-                              {downloadingQuizId === q.id ? 'Generating...' : 'Download Certificate'}
-                            </button>
+                              Score: {attempt.score} / {attempt.maxScore} pts ({attemptPct}%)
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {quizPassed && certInfo?.eligible && profile && (
+                                <button
+                                  type="button"
+                                  disabled={downloadingQuizId === q.id}
+                                  onClick={async () => {
+                                    setDownloadingQuizId(q.id);
+                                    try {
+                                      await downloadCourseCertificatePdf(certInfo, profile);
+                                    } finally {
+                                      setDownloadingQuizId(null);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2e3890] hover:bg-[#232b73] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                                >
+                                  <Download className="w-4 h-4" />
+                                  {downloadingQuizId === q.id
+                                    ? 'Generating...'
+                                    : 'Download Certificate'}
+                                </button>
+                              )}
+                              <Link
+                                to={`/quiz/take/${q.id}`}
+                                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                  quizPassed
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                                Review
+                              </Link>
+                            </div>
+                          </div>
+                          {!quizPassed && (
+                            <p className="text-[11px] font-medium text-amber-700 tabular-nums">
+                              Certificate locked — score at least {passThreshold}% to unlock
+                            </p>
                           )}
-                          <Link
-                            to={`/quiz/take/${q.id}`}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <CheckCircle2 className="w-4 h-4" />
-                            Review
-                          </Link>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 );
               })}
